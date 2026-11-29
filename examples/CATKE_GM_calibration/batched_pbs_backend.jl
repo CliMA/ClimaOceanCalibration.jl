@@ -86,7 +86,7 @@ function batch_script(backend, iter, members, output_dir, model_interface_filepa
     return """
     #!/bin/bash
     $(generate_directives(config))
-    #PBS -N iteration$(iter)_member$(first(members))
+    #PBS -N $(basename(output_dir))_iteration$(iter)_member$(first(members))
     #PBS -o $(path_to_iteration(output_dir, iter))/
     #PBS -r n
 
