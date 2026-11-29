@@ -86,8 +86,6 @@ end
                        start_date = DateTime(1995, 1, 1),
                        spinup_years = 10,
                        calibration_years = 10,
-                       forcing_directory = joinpath(homedir(), "JRA55_data"),
-                       ecco_directory = joinpath(homedir(), "ECCO_data"),
                        arch = GPU())
 
 Run `OneDegree()` with the closures of `calibrated_catke(scalings)` and `calibrated_gm(scalings)` and sea ice without
@@ -100,11 +98,9 @@ function run_decadal_member(scalings; directory,
                             start_date = DateTime(1995, 1, 1),
                             spinup_years = 10,
                             calibration_years = 10,
-                            forcing_directory = joinpath(homedir(), "JRA55_data"),
-                            ecco_directory = joinpath(homedir(), "ECCO_data"),
                             arch = GPU())
 
-    ecco = (; dataset = ECCO4Monthly(), date = start_date, dir = ecco_directory)
+    ecco = (; dataset = ECCO4Monthly(), date = start_date)
 
     configuration = OneDegree(; vertical_mixing = calibrated_catke(scalings),
                                 eddy_closure = calibrated_gm(scalings),
@@ -115,7 +111,7 @@ function run_decadal_member(scalings; directory,
     stop_time = (spinup_years + calibration_years) * 365days
     end_date = start_date + Year(spinup_years + calibration_years)
 
-    simulation = omip_simulation(configuration; arch, forcing_directory, stop_time, dates = (start_date, end_date),
+    simulation = omip_simulation(configuration; arch, stop_time, dates = (start_date, end_date),
                                  prefetch = true, diagnostics = false)
 
     ocean = simulation.model.ocean.model
