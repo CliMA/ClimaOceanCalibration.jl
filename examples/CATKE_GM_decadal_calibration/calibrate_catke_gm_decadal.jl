@@ -27,6 +27,13 @@ settings = ArgParseSettings()
     "--iterations"
         arg_type = Int
         default = 10
+    "--spinup-years"
+        arg_type = Int
+        default = 10
+    "--calibration-years"
+        help = "Years after the spinup, which enter the misfit"
+        arg_type = Int
+        default = 10
     "--output-directory"
         default = joinpath(pwd(), "calibration_runs", "catke_gm_decadal")
     "--targets"
@@ -40,6 +47,7 @@ arguments = parse_args(settings)
 
 include("model_interface_decadal.jl")
 include(joinpath(@__DIR__, "..", "CATKE_GM_calibration", "batched_slurm_backend.jl"))
+include(joinpath(@__DIR__, "..", "CATKE_GM_calibration", "batched_pbs_backend.jl"))
 
 #####
 ##### Priors of the scalings
@@ -132,9 +140,13 @@ else
     jldsave(metadata_file; fingerprint, arguments, climacalibrate_version = pkgversion(ClimaCalibrate))
 end
 
-interface = CATKEGMDecadalInterface(output_directory, targets_file, get_N_ens(ekp), 10, 10)
+interface = CATKEGMDecadalInterface(output_directory, targets_file, get_N_ens(ekp),
+                                    arguments["spinup-years"], arguments["calibration-years"])
 
-slurm = SlurmConfig(directives = [:time => 5 * 24 * 60, :partition => "a3mega", :exclusive => "user"])
-backend = BatchedSlurmGCPBackend(slurm)
+backend = if ClimaCalibrate.get_backend() == ClimaCalibrate.DerechoBackend
+    BatchedDerechoBackend(time = 12 * 60)
+else
+    BatchedSlurmGCPBackend(SlurmConfig(directives = [:time => 5 * 24 * 60, :partition => "a3mega", :exclusive => "user"]))
+end
 
 ClimaCalibrate.calibrate(backend, ekp, interface, arguments["iterations"], priors, output_directory)

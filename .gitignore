@@ -58,5 +58,6 @@ calibration_runs
 *.jpeg
 *.svg
 
-# SLURM job scripts
+# SLURM and PBS job scripts
 *.slurm
+*.pbs
