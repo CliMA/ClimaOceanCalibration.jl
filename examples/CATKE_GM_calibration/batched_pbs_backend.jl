@@ -78,8 +78,8 @@ function batch_script(backend, iter, members, output_dir, model_interface_filepa
             include("$model_interface_filepath")
             interface = ClimaCalibrate._load("$(joinpath(output_dir, "interface.jld2"))")
             ClimaCalibrate.forward_model(interface, $iter, $member)
-            ClimaCalibrate.write_model_completed("$output_dir", $iter, $member)' \\
-            >> $(path_to_model_log(output_dir, iter, member)) 2>&1 || grep -q completed $checkpoint || echo failed > $checkpoint &
+            ClimaCalibrate.write_model_completed("$output_dir", $iter, $member)' 2>&1 \\
+            | cat >> $(path_to_model_log(output_dir, iter, member)) || grep -q completed $checkpoint || echo failed > $checkpoint &
         """
     end
 
@@ -90,6 +90,8 @@ function batch_script(backend, iter, members, output_dir, model_interface_filepa
     #PBS -o $(path_to_iteration(output_dir, iter))/
     #PBS -r n
 
+    # Julia writes its log as it runs to a pipe, and the status of the pipe is that of Julia
+    set -o pipefail
     gpus=(\${CUDA_VISIBLE_DEVICES//,/ })
     $(join(launches))
     wait
