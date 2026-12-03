@@ -95,7 +95,8 @@ end
 
 Delete the checkpoints of the members of `iteration` and save its diagnostics to `diagnostics.jld2` in its directory:
 
-- `misfit`: mean squared residual of each field and member, in units of its observational and structural variance;
+- `misfit`: mean squared residual of each field and member, in units of its observational and structural variance,
+  with the `value_weights` of the field;
 - `mean`, `lower`, `upper`: the scalings at the updated mean and one standard deviation either side of it;
 - `near_bound`: the scalings whose mean is above 95% of the upper bound of the prior, or less than 5% of the way from
   its lower bound to 1;
@@ -117,8 +118,8 @@ function ClimaCalibrate.analyze_iteration(interface::CATKEGMDecadalInterface, ek
     scalings = transform_unconstrained_to_constrained(prior, U)
     constrained(u) = transform_unconstrained_to_constrained(prior, u)
 
-    misfit = map(targets, field_ranges(targets)) do field, range
-        vec(mean(abs2.(field.y .- G[range, :]) ./ (field.observation_error .^ 2 .+ field.structural_error^2); dims = 1))
+    misfit = map(targets, field_ranges(targets), value_weights(targets)) do field, range, weight
+        vec(mean(weight .* abs2.(field.y .- G[range, :]) ./ (field.observation_error .^ 2 .+ field.structural_error^2); dims = 1))
     end
 
     u = get_u_mean_final(ekp)
