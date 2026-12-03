@@ -32,7 +32,8 @@ differences = G[:, 2:p + 1] .- G[:, p + 2:2p + 1]
 differences = differences[:, vec(all(isfinite, differences; dims = 1))]
 residual = y .- G[:, 1]
 
-weight = sqrt.(reduce(vcat, [1 ./ (redundancy[name] .* (field.observation_error .^ 2 .+ field.structural_error^2))
+weights = value_weights(targets)
+weight = sqrt.(reduce(vcat, [weights[name] ./ (redundancy[name] .* (field.observation_error .^ 2 .+ field.structural_error^2))
                              for (name, field) in pairs(targets)]))
 response = Matrix(qr(weight .* differences).Q)
 unexplained = (weight .* residual .- response * (response' * (weight .* residual))) ./ weight

@@ -93,14 +93,16 @@ priors = combine_distributions([catke_priors;
                                 log_normal_prior("max_slope_scaling", log(10) / 2)])
 
 #####
-##### Observations: the noise of each field is its observational and structural variance times its redundancy
+##### Observations: the noise of each value is its observational and structural variance times the redundancy of its
+##### field, over its weight
 #####
 
 targets_file = abspath(arguments["targets"])
 targets = load(targets_file, "targets")
 redundancy = load(arguments["redundancy"], "redundancy")
+weights = value_weights(targets)
 
-noise(name, field) = Diagonal(redundancy[name] .* (field.observation_error .^ 2 .+ field.structural_error^2))
+noise(name, field) = Diagonal(redundancy[name] .* (field.observation_error .^ 2 .+ field.structural_error^2) ./ weights[name])
 
 observations = combine_observations([Observation(Dict("samples" => field.y,
                                                       "covariances" => noise(name, field),

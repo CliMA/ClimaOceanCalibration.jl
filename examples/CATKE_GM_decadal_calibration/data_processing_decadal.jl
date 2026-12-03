@@ -47,6 +47,14 @@ function layer_average(values, depth_faces, layers)
 end
 
 """
+    box_sum(values, box)
+
+Sum of `values[i, j, ...]` on the 1ᵒ grid over boxes of `box[1]` by `box[2]` cells.
+"""
+box_sum(values, box) =
+    dropdims(sum(reshape(values, box[1], 360 ÷ box[1], box[2], 180 ÷ box[2], size(values)[3:end]...); dims = (1, 3)); dims = (1, 3))
+
+"""
     box_average(values, weights, box)
 
 Mean of `values[i, j, ...]` on the 1ᵒ grid over boxes of `box[1]` by `box[2]` cells, weighted by `weights` and the
@@ -54,9 +62,36 @@ cell area, and the fraction of the area of each box that carries weight.
 """
 function box_average(values, weights, box)
     area = cosd.(latitudes)'
-    boxes(a) = dropdims(sum(reshape(a, box[1], 360 ÷ box[1], box[2], 180 ÷ box[2], size(a)[3:end]...); dims = (1, 3)); dims = (1, 3))
-    total = boxes(weights .* area)
-    return boxes(@. ifelse(weights > 0, values, 0) * weights * area) ./ total, total ./ boxes(area .* one.(weights))
+    total = box_sum(weights .* area, box)
+    return box_sum(@.(ifelse(weights > 0, values, 0) * weights * area), box) ./ total, total ./ box_sum(area .* one.(weights), box)
+end
+
+"""
+    value_weights(targets)
+
+The weight of each value of each field of `targets` in the misfit, with mean 1 over the field: the thickness of its
+layer for the tropical fields, the ocean area of its box for the mixed-layer fields, and the ocean volume of its row
+of latitude and layer for the Southern Ocean fields.
+"""
+function value_weights(targets)
+    thickness(block) = reshape(diff(block.layers), 1, 1, :)
+    ocean_area(field, box) = box_sum(field.valid .* cosd.(latitudes)', box)
+
+    tropics(field) = thickness(tropical) .* ones(size(field.mask))
+    mixed_layer(field) = ocean_area(field, mixed_layer_box)
+    southern_ocean(field) = reshape(ocean_area(field, southern.box)[:, southern.rows, :] .* thickness(southern), size(field.mask))
+
+    weights = (tropical_T = tropics(targets.tropical_T),
+               tropical_S = tropics(targets.tropical_S),
+               mixed_layer_maximum = mixed_layer(targets.mixed_layer_maximum),
+               mixed_layer_minimum = mixed_layer(targets.mixed_layer_minimum),
+               southern_T = southern_ocean(targets.southern_T),
+               southern_S = southern_ocean(targets.southern_S))
+
+    return map(weights, targets) do weight, field
+        kept = weight[field.mask]
+        kept ./ mean(kept)
+    end
 end
 
 """
