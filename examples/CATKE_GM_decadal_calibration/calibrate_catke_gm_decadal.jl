@@ -125,7 +125,7 @@ else
 end
 
 ekp = EnsembleKalmanProcess(observations, process;
-                            scheduler = DataMisfitController(on_terminate = "continue"),
+                            scheduler = DefaultScheduler(1),
                             failure_handler_method = SampleSuccGauss())
 
 output_directory = mkpath(abspath(arguments["output-directory"]))
