@@ -153,27 +153,41 @@ wet_cells(grid, levels) = [!inactive_node(i, j, k, grid, Center(), Center(), Cen
                            for i in 1:size(grid, 1), j in 1:size(grid, 2), k in levels]
 
 """
-    monthly_climatology(path, name, years)
+    output_files(path)
 
-The mean of each of the 12 months of the year over the last `years` of monthly records of `name` in the output file
-at `path`.
+The output file at `path`, or the files that the ranks of a run distributed in latitude wrote in its place, from
+south to north.
 """
-function monthly_climatology(path, name, years)
-    return jldopen(path) do file
-        iterations = sort(parse.(Int, keys(file["timeseries/t"])))
-        records = reshape(iterations[end - 12years + 1:end], 12, years)
-        [mean(Float64.(file["timeseries/$name/$iteration"]) for iteration in records[month, :]) for month in 1:12]
-    end
+function output_files(path)
+    isfile(path) && return [path]
+    rank_files = (replace(path, r"\.jld2$" => "_rank$rank.jld2") for rank in Iterators.countfrom(0))
+    return collect(Iterators.takewhile(isfile, rank_files))
 end
 
 """
-    member_observations(directory, targets; years = 10)
+    monthly_climatology(path, name, years)
 
-The vector that the last `years` of monthly output of the member in `directory` give for `targets`, in the order of
-its fields.
+The mean of each of the 12 months of the year over the last `years` of monthly records of `name` in the
+`output_files(path)`.
 """
-function member_observations(directory, targets; years = 10)
-    grid = omip_grid(OneDegree(), CPU())
+function monthly_climatology(path, name, years)
+    files = jldopen.(output_files(path))
+    iterations = sort(parse.(Int, keys(first(files)["timeseries/t"])))
+    records = reshape(iterations[end - 12years + 1:end], 12, years)
+    record(iteration) = cat((Float64.(file["timeseries/$name/$iteration"]) for file in files)...; dims = 2)
+    climatology = [mean(record(iteration) for iteration in records[month, :]) for month in 1:12]
+    foreach(close, files)
+    return climatology
+end
+
+"""
+    member_observations(directory, targets; years = 10, configuration = OneDegree())
+
+The vector that the last `years` of monthly output of the member of `configuration` in `directory` give for
+`targets`, in the order of its fields.
+"""
+function member_observations(directory, targets; years = 10, configuration = OneDegree())
+    grid = omip_grid(configuration, CPU())
     regridder = degree_regridder(grid)
     Nz = size(grid, 3)
 
