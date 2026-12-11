@@ -3,7 +3,7 @@
 # temperature, salinity and mixed-layer depth.
 
 using ClimaOcean
-using ClimaOcean: OMIPConfiguration
+using ClimaOcean: OMIPConfiguration, flatten_polar_cap!
 using ClimaSeaIce: ConductiveFlux, UniformThicknessDistribution
 using ConstructionBase: setproperties
 using Dates
@@ -86,25 +86,30 @@ end
                        start_date = DateTime(1995, 1, 1),
                        spinup_years = 10,
                        calibration_years = 10,
+                       resolution = OneDegree,
+                       eddy_closure = calibrated_gm(scalings),
+                       checkpoint_interval = 365days,
                        arch = GPU())
 
-Run `OneDegree()` with the closures of `calibrated_catke(scalings)` and `calibrated_gm(scalings)` and sea ice without
-dynamics from the ECCO state of `start_date`, for `spinup_years` and then `calibration_years` of 365 days. Monthly
-means of temperature and salinity above 2000 m (`monthly_tracers.jld2`) and of the mixed-layer depth
-(`monthly_mixed_layer_depth.jld2`) go to `directory`, with a checkpoint every year from which a second call
-continues. Throws if the run stops before its end.
+Run the configuration `resolution` with the closures `calibrated_catke(scalings)` and `eddy_closure` and sea ice
+without dynamics from the ECCO state of `start_date`, for `spinup_years` and then `calibration_years` of 365 days.
+Monthly means of temperature and salinity above 2000 m (`monthly_tracers.jld2`) and of the mixed-layer depth
+(`monthly_mixed_layer_depth.jld2`) go to `directory`, with a checkpoint every `checkpoint_interval` from which a
+second call continues. Throws if the run stops before its end.
 """
 function run_decadal_member(scalings; directory,
                             start_date = DateTime(1995, 1, 1),
                             spinup_years = 10,
                             calibration_years = 10,
+                            resolution = OneDegree,
+                            eddy_closure = calibrated_gm(scalings),
+                            checkpoint_interval = 365days,
                             arch = GPU())
 
     ecco = (; dataset = ECCO4Monthly(), date = start_date)
 
-    configuration = OneDegree(; vertical_mixing = calibrated_catke(scalings),
-                                eddy_closure = calibrated_gm(scalings),
-                                sea_ice_initial_condition = MetadataSet((:sea_ice_thickness, :sea_ice_concentration); ecco...))
+    configuration = resolution(; vertical_mixing = calibrated_catke(scalings), eddy_closure,
+                                 sea_ice_initial_condition = MetadataSet((:sea_ice_thickness, :sea_ice_concentration); ecco...))
 
     configuration = setproperties(configuration, (; sea_ice = ThermodynamicSeaIce(configuration.sea_ice)))
 
@@ -122,6 +127,7 @@ function run_decadal_member(scalings; directory,
     set!(T, Metadatum(:temperature; ecco...))
     set!(S, Metadatum(:salinity; ecco...))
     convert_ecco_to_teos10!(T, S)
+    flatten_polar_cap!(T, S, configuration.grid.polar_cap_latitude)
     set!(ocean; T, S)
 
     month = 365days / 12
@@ -143,7 +149,7 @@ function run_decadal_member(scalings; directory,
                                                                filename = "monthly_mixed_layer_depth")
 
     simulation.output_writers[:checkpointer] = Checkpointer(simulation.model;
-                                                            schedule = TimeInterval(365days),
+                                                            schedule = TimeInterval(checkpoint_interval),
                                                             dir = directory,
                                                             prefix = "checkpoint",
                                                             cleanup = true)
