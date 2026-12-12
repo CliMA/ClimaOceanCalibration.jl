@@ -5,6 +5,7 @@
 using ArgParse
 using ClimaOcean
 using ClimaOcean: meridional_volume_flux
+using NumericalEarth.Diagnostics: MixedLayerDepthField
 using Oceananigans
 using Oceananigans.Units
 using JLD2: jldopen, ZstdFilter
@@ -62,10 +63,8 @@ T, S, e = ocean.tracers.T, ocean.tracers.S, ocean.tracers.e
 u, v, w = ocean.velocities
 net_fluxes = coupled_model.interfaces.net_fluxes.ocean
 
-potential_buoyancy = KernelFunctionOperation{Center, Center, Center}(potential_buoyancyᶜᶜᶜ, grid, ocean.buoyancy.formulation, T, S)
-mixed_layer_depth = KernelFunctionOperation{Center, Center, Nothing}(mixed_layer_depthᶜᶜᵃ, grid, potential_buoyancy, 2.87e-4, 10.0)
-
 surface_outputs = (; tos = view(T, :, :, Nz), sos = view(S, :, :, Nz), zos = ocean.free_surface.displacement,
+                     mlotst = MixedLayerDepthField(ocean.buoyancy, grid, ocean.tracers),
                      tauuo = net_fluxes.u, tauvo = net_fluxes.v, hfds = net_fluxes.T, wfo = net_fluxes.S,
                      siconc = sea_ice.ice_concentration, sithick = sea_ice.ice_thickness)
 
@@ -98,10 +97,6 @@ field_interval = arguments["field-interval-days"] * days
 simulation.output_writers[:surface] = JLD2Writer(ocean, surface_outputs; writer_kw()..., schedule = AveragedTimeInterval(surface_interval),
                                                  filename = name * "_surface")
 
-simulation.output_writers[:mixed_layer] = JLD2Writer(ocean, (; mlotst_potential = mixed_layer_depth); writer_kw()...,
-                                                     schedule = AveragedTimeInterval(surface_interval),
-                                                     filename = name * "_mixed_layer")
-
 if arguments["field-output"]
     catke_fields = ocean.closure_fields[findfirst(closure -> closure isa CATKEVerticalDiffusivity, ocean.closure)]
     vvol = KernelFunctionOperation{Center, Face, Center}(meridional_volume_flux, grid, v)
@@ -119,8 +114,8 @@ checkpoint_interval = arguments["checkpoint-interval"]
 simulation.output_writers[:checkpointer] = Checkpointer(coupled_model; dir = output_directory, prefix = checkpoint_prefix,
                                                         schedule = IterationInterval(checkpoint_interval))
 
-# Only the latest checkpoint stays on disk. The older ones go one iteration after it is written.
-remove_old_checkpoints(simulation) = foreach(rm, checkpoints()[1:end-1])
+# Only the latest readable checkpoint stays on disk. The others go one iteration after it is written.
+remove_old_checkpoints(simulation) = foreach(rm, filter(!=(latest_readable_checkpoint()), checkpoints()))
 add_callback!(simulation, remove_old_checkpoints, IterationInterval(checkpoint_interval; offset = 1); name = :remove_old_checkpoints)
 
 # The first file split renames the unsplit file to part 1. A run that stopped after that split, and continues
