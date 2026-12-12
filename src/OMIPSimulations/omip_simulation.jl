@@ -8,7 +8,8 @@ using Oceananigans.BoundaryConditions: DiscreteBoundaryFunction, getbc
 using Oceananigans.Fields: CenterField, interior
 using Oceananigans.Utils: launch!
 using NumericalEarth.Oceans: MultipleFluxes
-using GibbsSeaWater: gsw_ct_from_t, gsw_sa_from_sp
+using SeawaterPolynomials.TEOS10: Θ_from_T
+using GibbsSeaWater: gsw_sa_from_sp
 using Oceananigans.TurbulenceClosures: IsopycnalSkewSymmetricDiffusivity,
                                        ConvectiveAdjustmentVerticalDiffusivity
 using Oceananigans.Utils: NormalDivision
@@ -533,7 +534,8 @@ end
 ##### sea_water_practical_salinity (PSS-78). Oceananigans' default
 ##### `TEOS10EquationOfState` expects Conservative Temperature (Θ) and
 ##### Absolute Salinity (S_A). The functions below convert WOA fields to the
-##### TEOS-10 conventions in place with GibbsSeaWater, on the host.
+##### TEOS-10 conventions in place, using SeawaterPolynomials (CPU only —
+##### the SAAR atlas read is host-resident and the loop body is scalar).
 #####
 
 # Approximate hydrostatic pressure in dbar from depth z [m] (cell-center, negative for ocean).
@@ -570,7 +572,7 @@ function woa_to_teos10!(T_field, S_field)
         z = znode(i, j, k, cpu_grid, Center(), Center(), Center())
         p = approx_pressure_dbar(z)
         SA = gsw_sa_from_sp(SP, p, λ, φ)
-        Θ  = gsw_ct_from_t(SA, t, p)
+        Θ  = Θ_from_T(SA, t, p)
         T_h[i, j, k] = Θ
         S_h[i, j, k] = SA
     end
