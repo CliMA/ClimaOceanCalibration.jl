@@ -91,16 +91,18 @@ end
     calibrated_catke(catke_scalings)
 
 The CATKE closure of `OneDegree()` with its mixing-length and turbulent kinetic energy equation coefficients
-multiplied by `catke_scalings`, a dict from `"<coefficient>_scaling"` to a scaling factor.
+multiplied by `catke_scalings`, a dict from `"<coefficient>_scaling"` to a scaling factor, and its maximum
+diffusivities and viscosity multiplied by the `"maximum_diffusivity_scaling"` entry.
 """
 function calibrated_catke(catke_scalings)
     catke = OneDegree().ocean.vertical_mixing
+    maximum_scaling = get(catke_scalings, "maximum_diffusivity_scaling", 1)
     return CATKEVerticalDiffusivity(time_discretization(catke);
                                     mixing_length = scale_coefficients(catke.mixing_length, catke_scalings),
                                     turbulent_kinetic_energy_equation = scale_coefficients(catke.turbulent_kinetic_energy_equation, catke_scalings),
-                                    catke.maximum_tracer_diffusivity,
-                                    catke.maximum_tke_diffusivity,
-                                    catke.maximum_viscosity,
+                                    maximum_tracer_diffusivity = maximum_scaling * catke.maximum_tracer_diffusivity,
+                                    maximum_tke_diffusivity = maximum_scaling * catke.maximum_tke_diffusivity,
+                                    maximum_viscosity = maximum_scaling * catke.maximum_viscosity,
                                     catke.minimum_tke,
                                     catke.minimum_convective_buoyancy_flux,
                                     catke.negative_tke_damping_time_scale,
