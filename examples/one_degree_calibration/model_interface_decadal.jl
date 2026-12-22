@@ -8,7 +8,7 @@ using LinearAlgebra
 using Statistics
 using TOML
 
-include("forward_model_onedegree.jl")
+include("forward_model_decadal.jl")
 include("data_processing_decadal.jl")
 
 """

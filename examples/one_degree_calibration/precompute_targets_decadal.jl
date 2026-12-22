@@ -2,7 +2,7 @@
 # the World Ocean Atlas 2023 climatology of 2005–2014, and the mixed-layer depth climatology of de Boyer Montégut
 # (2023) with the spread of its 2008 version.
 #
-#   julia --project examples/CATKE_GM_decadal_calibration/precompute_targets_decadal.jl
+#   julia --project examples/one_degree_calibration/precompute_targets_decadal.jl
 
 using Downloads
 using GibbsSeaWater: gsw_ct_from_t, gsw_sa_from_sp

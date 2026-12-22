@@ -2,7 +2,7 @@
 # against the 2005–2014 climatologies of `precompute_targets_decadal.jl`, by unscented transform Kalman inversion.
 # Members run from 1995 to 2014 and the last ten years enter the misfit.
 #
-#   julia --project examples/CATKE_GM_decadal_calibration/calibrate_catke_gm_decadal.jl --suite 26
+#   julia --project examples/one_degree_calibration/calibrate_catke_gm_decadal.jl --suite 26
 #
 # Run `precompute_targets_decadal.jl`, `run_default_member.jl` and `estimate_redundancy.jl` first.
 
@@ -46,8 +46,8 @@ end
 arguments = parse_args(settings)
 
 include("model_interface_decadal.jl")
-include(joinpath(@__DIR__, "..", "CATKE_GM_calibration", "batched_slurm_backend.jl"))
-include(joinpath(@__DIR__, "..", "CATKE_GM_calibration", "batched_pbs_backend.jl"))
+include(joinpath(@__DIR__, "batched_slurm_backend.jl"))
+include(joinpath(@__DIR__, "batched_pbs_backend.jl"))
 
 #####
 ##### Priors of the scalings

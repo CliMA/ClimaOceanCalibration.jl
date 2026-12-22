@@ -4,7 +4,7 @@
 # `calibration_data/decadal_targets_structural.jld2`, to start a calibration in a new directory with
 # `calibrate_catke_gm_decadal.jl --targets <file>`.
 #
-#   julia --project examples/CATKE_GM_decadal_calibration/estimate_structural_error.jl <output directory> <iteration>
+#   julia --project examples/one_degree_calibration/estimate_structural_error.jl <output directory> <iteration>
 
 using ClimaCalibrate
 using LinearAlgebra

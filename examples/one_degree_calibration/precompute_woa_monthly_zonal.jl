@@ -10,7 +10,7 @@
 # member's (deep-grid) G vector.
 #
 # Run once before the first seasonal calibration:
-#   julia +1.13.3 --project=. examples/CATKE_GM_calibration/precompute_woa_monthly_zonal.jl
+#   julia +1.13.3 --project=. examples/one_degree_calibration/precompute_woa_monthly_zonal.jl
 #
 # Output (the cache name calibrate_catke_gm_seasonal.jl looks up):
 #   calibration_data/woa_monthly_zonal_one_degree.jld2

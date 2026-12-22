@@ -19,7 +19,7 @@ using Oceananigans.Units
 
 import Oceananigans.BoundaryConditions: fill_halo_regions!
 
-include(joinpath(@__DIR__, "..", "CATKE_GM_calibration", "forward_model_orca.jl"))
+include(joinpath(@__DIR__, "forward_model_orca.jl"))
 
 # Fills the halos of the forcing records in memory one group after another. On a GPU, the concurrent tasks of
 # Oceananigans 0.117 fill them before the records are written (CliMA/Oceananigans.jl#6505).

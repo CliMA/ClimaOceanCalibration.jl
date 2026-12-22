@@ -4,7 +4,7 @@
 # independent values of all fields are shared equally among them, so that every field weighs the same in the misfit.
 # Saved to `calibration_data/redundancy.jld2`.
 #
-#   julia --project examples/CATKE_GM_decadal_calibration/estimate_redundancy.jl <member directory>
+#   julia --project examples/one_degree_calibration/estimate_redundancy.jl <member directory>
 
 include("data_processing_decadal.jl")
 
