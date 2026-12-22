@@ -1,6 +1,6 @@
-# One member of the decadal calibration: ClimaOcean's `OneDegree()` configuration with scaled CATKE and
-# Gent-McWilliams coefficients and sea ice without dynamics, started from ECCO, which writes monthly means of
-# temperature, salinity and mixed-layer depth.
+# One member of a decadal calibration: a ClimaOcean OMIP configuration with scaled CATKE and Gent-McWilliams
+# coefficients and sea ice without dynamics, started from ECCO, which writes monthly means of temperature, salinity
+# and mixed-layer depth.
 
 using ClimaOcean
 using ClimaOcean: OMIPConfiguration, flatten_polar_cap!
@@ -87,7 +87,7 @@ end
                        spinup_years = 10,
                        calibration_years = 10,
                        resolution = OneDegree,
-                       eddy_closure = calibrated_gm(scalings),
+                       eddy_closure = isnothing(resolution().ocean.eddy_closure) ? nothing : calibrated_gm(scalings),
                        checkpoint_interval = 365days,
                        arch = GPU())
 
@@ -102,7 +102,7 @@ function run_decadal_member(scalings; directory,
                             spinup_years = 10,
                             calibration_years = 10,
                             resolution = OneDegree,
-                            eddy_closure = calibrated_gm(scalings),
+                            eddy_closure = isnothing(resolution().ocean.eddy_closure) ? nothing : calibrated_gm(scalings),
                             checkpoint_interval = 365days,
                             arch = GPU())
 

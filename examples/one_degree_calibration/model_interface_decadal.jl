@@ -1,4 +1,4 @@
-# ClimaCalibrate interface of the decadal CATKE and Gent-McWilliams calibration.
+# ClimaCalibrate interface of the decadal calibrations.
 
 using ClimaCalibrate
 using EnsembleKalmanProcesses
@@ -12,12 +12,13 @@ include("forward_model_decadal.jl")
 include("data_processing_decadal.jl")
 
 """
-    CATKEGMDecadalInterface(output_directory, targets_file, ensemble_size, spinup_years, calibration_years)
+    DecadalInterface(resolution, output_directory, targets_file, ensemble_size, spinup_years, calibration_years)
 
-The calibration in `output_directory` against the targets of `targets_file`, whose members run `spinup_years` and
-then `calibration_years`.
+The calibration in `output_directory` of the OMIP configuration `resolution`, `OneDegree` or `QuarterDegree`, against
+the targets of `targets_file`, whose members run `spinup_years` and then `calibration_years`.
 """
-struct CATKEGMDecadalInterface <: ClimaCalibrate.AbstractModelInterface
+struct DecadalInterface{R} <: ClimaCalibrate.AbstractModelInterface
+    resolution :: R
     output_directory :: String
     targets_file :: String
     ensemble_size :: Int
@@ -25,29 +26,30 @@ struct CATKEGMDecadalInterface <: ClimaCalibrate.AbstractModelInterface
     calibration_years :: Int
 end
 
-ClimaCalibrate.model_interface_filepath(::CATKEGMDecadalInterface) = abspath(@__FILE__)
-ClimaCalibrate.experiment_dir(::CATKEGMDecadalInterface) = abspath(joinpath(@__DIR__, "..", ".."))
+ClimaCalibrate.model_interface_filepath(::DecadalInterface) = abspath(@__FILE__)
+ClimaCalibrate.experiment_dir(::DecadalInterface) = abspath(joinpath(@__DIR__, "..", ".."))
 
 member_checkpoints(directory) = filter(contains("checkpoint_iteration"), readdir(directory; join = true))
 
 """
-    forward_model(interface::CATKEGMDecadalInterface, iteration, member)
+    forward_model(interface::DecadalInterface, iteration, member)
 
 Run the member with the scalings of its parameter file and save the vector it gives for the targets to
 `observations.jld2`. Does nothing for a member that has that file.
 """
-function ClimaCalibrate.forward_model(interface::CATKEGMDecadalInterface, iteration, member)
+function ClimaCalibrate.forward_model(interface::DecadalInterface, iteration, member)
     directory = ClimaCalibrate.path_to_ensemble_member(interface.output_directory, iteration, member)
     observations = joinpath(directory, "observations.jld2")
     isfile(observations) && return nothing
 
     parameters = TOML.parsefile(ClimaCalibrate.parameter_path(interface.output_directory, iteration, member))
     scalings = Dict(name => parameter["value"] for (name, parameter) in parameters)
-    run_decadal_member(scalings; directory, interface.spinup_years, interface.calibration_years)
+    run_decadal_member(scalings; directory, interface.resolution, interface.spinup_years, interface.calibration_years)
 
     partial = joinpath(directory, "observations_partial.jld2")
     targets = load(interface.targets_file, "targets")
-    jldsave(partial; G = member_observations(directory, targets; years = interface.calibration_years))
+    jldsave(partial; G = member_observations(directory, targets; years = interface.calibration_years,
+                                             configuration = interface.resolution()))
     mv(partial, observations)
     foreach(rm, member_checkpoints(directory))
 
@@ -55,11 +57,11 @@ function ClimaCalibrate.forward_model(interface::CATKEGMDecadalInterface, iterat
 end
 
 """
-    observation_map(interface::CATKEGMDecadalInterface, iteration)
+    observation_map(interface::DecadalInterface, iteration)
 
 The vectors of the members of `iteration` as columns, NaN for a member without `observations.jld2`.
 """
-function ClimaCalibrate.observation_map(interface::CATKEGMDecadalInterface, iteration)
+function ClimaCalibrate.observation_map(interface::DecadalInterface, iteration)
     targets = load(interface.targets_file, "targets")
     G = fill(NaN, sum(length(field.y) for field in targets), interface.ensemble_size)
 
@@ -91,7 +93,7 @@ function derived_quantities(catke)
 end
 
 """
-    analyze_iteration(interface::CATKEGMDecadalInterface, ekp, G, prior, output_directory, iteration)
+    analyze_iteration(interface::DecadalInterface, ekp, G, prior, output_directory, iteration)
 
 Delete the checkpoints of the members of `iteration` and save its diagnostics to `diagnostics.jld2` in its directory:
 
@@ -106,7 +108,7 @@ Delete the checkpoints of the members of `iteration` and save its diagnostics to
 - `derived`: the `derived_quantities` at the updated mean;
 - `failed`: the members without a vector, and `failed_scalings`, their scalings.
 """
-function ClimaCalibrate.analyze_iteration(interface::CATKEGMDecadalInterface, ekp, G, prior, output_directory, iteration)
+function ClimaCalibrate.analyze_iteration(interface::DecadalInterface, ekp, G, prior, output_directory, iteration)
     iteration_directory = ClimaCalibrate.path_to_iteration(output_directory, iteration)
     for member in 1:interface.ensemble_size
         foreach(rm, member_checkpoints(ClimaCalibrate.path_to_ensemble_member(output_directory, iteration, member)))
