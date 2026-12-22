@@ -1,8 +1,5 @@
-# Targets of the decadal calibration, saved to `calibration_data/decadal_targets.jld2`: temperature and salinity of
-# the World Ocean Atlas 2023 climatology of 2005–2014, and the mixed-layer depth climatology of de Boyer Montégut
-# (2023) with the spread of its 2008 version.
-#
-#   julia --project examples/CATKE_GM_decadal_calibration/precompute_targets_decadal.jl
+# Targets of the decadal calibrations: temperature and salinity of the World Ocean Atlas 2023 climatology of
+# 2005–2014, and the mixed-layer depth climatology of de Boyer Montégut (2023) with the spread of its 2008 version.
 
 using Downloads
 using GibbsSeaWater: gsw_ct_from_t, gsw_sa_from_sp
@@ -10,7 +7,7 @@ using NCDatasets
 
 include("data_processing_decadal.jl")
 
-const data_directory = mkpath(joinpath(@__DIR__, "calibration_data"))
+const observations_directory = mkpath(joinpath(@__DIR__, "calibration_data"))
 const longitudes = -179.5:179.5
 
 # Structural error of temperature [ᵒC], of salinity [g kg⁻¹] and of the logarithm of the mixed-layer depth
@@ -19,7 +16,7 @@ const structural_errors = (tropical_T = 0.3, tropical_S = 0.05,
                           southern_T = 0.2, southern_S = 0.03)
 
 function cached(filename, url)
-    path = joinpath(data_directory, filename)
+    path = joinpath(observations_directory, filename)
     isfile(path) || Downloads.download(url, path)
     return path
 end
@@ -87,8 +84,8 @@ cells where `model_wet` and the climatology are finite. The error of each is tha
 error.
 """
 function mixed_layer_targets(model_wet)
-    path = joinpath(data_directory, "mld_dr003_ref10m_v2023.nc")
-    isfile(path) || run(`tar -xf $(Downloads.download("https://www.seanoe.org/data/00806/91774/data/103667.tar")) -C $data_directory`)
+    path = joinpath(observations_directory, "mld_dr003_ref10m_v2023.nc")
+    isfile(path) || run(`tar -xf $(Downloads.download("https://www.seanoe.org/data/00806/91774/data/103667.tar")) -C $observations_directory`)
     h = read_variable(path, "mld_dr003", NaN)
     n = read_variable(path, "n_obs", 0)
 
@@ -115,31 +112,49 @@ function mixed_layer_targets(model_wet)
               mixed_layer_minimum = target(shallowest, last(findmin(monthly(h); dims = 3)), structural_errors.mixed_layer_minimum))
 end
 
-grid = omip_grid(OneDegree(), CPU())
-wet = wet_cells(grid, 1:size(grid, 3))
-model_wet = reverse(regrid_to_degrees(ones(size(wet)), wet, degree_regridder(grid)); dims = 3)
-model_faces = -reverse(znodes(grid, Face()))
+"""
+    decadal_targets(configuration)
 
-months = [woa_record(lpad(month, 2, '0')) for month in 1:12]
-year = woa_record("00")
+The targets of a calibration of the OMIP `configuration`, over the ocean that its grid and the climatologies share.
+"""
+function decadal_targets(configuration)
+    grid = omip_grid(configuration, CPU())
+    wet = wet_cells(grid, 1:size(grid, 3))
+    model_wet = reverse(regrid_to_degrees(ones(size(wet)), wet, degree_regridder(grid)); dims = 3)
+    model_faces = -reverse(znodes(grid, Face()))
 
-tropical_coverage = last(layer_average(model_wet, model_faces, tropical.layers))
-southern_coverage = last(layer_average(model_wet, model_faces, southern.layers))
-monthly(name) = getproperty.(months, name)
-depth_faces = first(months).depth_faces
+    months = [woa_record(lpad(month, 2, '0')) for month in 1:12]
+    year = woa_record("00")
 
-targets = (; tropical_T = tracer_target(monthly(:T), monthly(:T_error), monthly(:T_observations), depth_faces,
-                                        tropical, tropical_coverage, structural_errors.tropical_T),
-             tropical_S = tracer_target(monthly(:S), monthly(:S_error), monthly(:S_observations), depth_faces,
-                                        tropical, tropical_coverage, structural_errors.tropical_S),
-             mixed_layer_targets(model_wet[:, :, 1])...,
-             southern_T = tracer_target([year.T], [year.T_error], [year.T_observations], year.depth_faces,
-                                        southern, southern_coverage, structural_errors.southern_T),
-             southern_S = tracer_target([year.S], [year.S_error], [year.S_observations], year.depth_faces,
-                                        southern, southern_coverage, structural_errors.southern_S))
+    tropical_coverage = last(layer_average(model_wet, model_faces, tropical.layers))
+    southern_coverage = last(layer_average(model_wet, model_faces, southern.layers))
+    monthly(name) = getproperty.(months, name)
+    depth_faces = first(months).depth_faces
 
-for (name, field) in pairs(targets)
-    @info "$name: $(length(field.y)) values" extrema(field.y) extrema(field.observation_error)
+    return (; tropical_T = tracer_target(monthly(:T), monthly(:T_error), monthly(:T_observations), depth_faces,
+                                         tropical, tropical_coverage, structural_errors.tropical_T),
+              tropical_S = tracer_target(monthly(:S), monthly(:S_error), monthly(:S_observations), depth_faces,
+                                         tropical, tropical_coverage, structural_errors.tropical_S),
+              mixed_layer_targets(model_wet[:, :, 1])...,
+              southern_T = tracer_target([year.T], [year.T_error], [year.T_observations], year.depth_faces,
+                                         southern, southern_coverage, structural_errors.southern_T),
+              southern_S = tracer_target([year.S], [year.S_error], [year.S_observations], year.depth_faces,
+                                         southern, southern_coverage, structural_errors.southern_S))
 end
 
-jldsave(joinpath(data_directory, "decadal_targets.jld2"); targets)
+"""
+    save_decadal_targets(configuration, data_directory)
+
+Save the `decadal_targets(configuration)` to `decadal_targets.jld2` in `data_directory`.
+"""
+function save_decadal_targets(configuration, data_directory)
+    targets = decadal_targets(configuration)
+
+    for (name, field) in pairs(targets)
+        @info "$name: $(length(field.y)) values" extrema(field.y) extrema(field.observation_error)
+    end
+
+    jldsave(joinpath(mkpath(data_directory), "decadal_targets.jld2"); targets)
+
+    return nothing
+end

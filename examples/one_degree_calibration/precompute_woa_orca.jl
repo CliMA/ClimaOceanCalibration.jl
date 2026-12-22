@@ -2,7 +2,7 @@
 # Load WOA annual T/S onto the `OneDegree()` grid of the forward model, convert
 # to TEOS-10 (Conservative T, Absolute S), and save the result for use as the
 # calibration target. Run once before the first calibration:
-#   julia +1.13.3 --project=. examples/CATKE_GM_calibration/precompute_woa_orca.jl
+#   julia +1.13.3 --project=. examples/one_degree_calibration/precompute_woa_orca.jl
 #
 # Output (the cache name calibrate_catke_gm.jl looks up):
 #   calibration_data/woa_one_degree.jld2

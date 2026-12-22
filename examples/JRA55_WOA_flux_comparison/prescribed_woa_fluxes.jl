@@ -134,7 +134,7 @@ Nx, Ny, Nzs = size(grid)
 # ============================================
 # WOA23 monthly SST/SSS slabs (cyclic FieldTimeSeries)
 # ============================================
-# Same load path as examples/CATKE_GM_calibration/precompute_woa_monthly_zonal.jl.
+# Same load path as examples/one_degree_calibration/precompute_woa_monthly_zonal.jl.
 # PrescribedOcean expects temperature in KELVIN (temperature_units = DegreesKelvin);
 # WOA t_an is in-situ °C. At the surface in-situ ≈ potential ≈ conservative T, so
 # no TEOS-10 conversion is applied (see PLAN.md §5.5). Salinity: practical, psu.

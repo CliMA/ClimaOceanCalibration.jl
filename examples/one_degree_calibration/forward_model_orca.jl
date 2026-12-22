@@ -90,9 +90,9 @@ end
 """
     calibrated_catke(catke_scalings)
 
-The CATKE closure of `OneDegree()` with its mixing-length and turbulent kinetic energy equation coefficients
-multiplied by `catke_scalings`, a dict from `"<coefficient>_scaling"` to a scaling factor, and its maximum
-diffusivities and viscosity multiplied by the `"maximum_diffusivity_scaling"` entry.
+The CATKE closure that `OneDegree()` and `QuarterDegree()` share, with its mixing-length and turbulent kinetic energy
+equation coefficients multiplied by `catke_scalings`, a dict from `"<coefficient>_scaling"` to a scaling factor, and
+its maximum diffusivities and viscosity multiplied by the `"maximum_diffusivity_scaling"` entry.
 """
 function calibrated_catke(catke_scalings)
     catke = OneDegree().ocean.vertical_mixing

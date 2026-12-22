@@ -6,8 +6,7 @@
 # The remaining metadata (output_dim, ensemble_size, lat_range, z_min,
 # sampling_length, calibrated parameter names, woa_file, filename_prefix)
 # are loaded from calibration_metadata.jld2 when not already defined by
-# the controller, mirroring the pattern in
-# examples/CATKE_calibration/model_interface.jl.
+# the controller.
 
 using ClimaCalibrate
 using EnsembleKalmanProcesses
