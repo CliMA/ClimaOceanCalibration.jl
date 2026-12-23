@@ -11,8 +11,8 @@
 #
 # Requirements (true on a3mega H100 nodes):
 #   - a functional GPU (the workload uses arch = GPU())
-#   - the JRA55, ECCO and ORCA bathymetry input data, with the JRA55 forcing located
-#     via the FORCING_DIR env var (default matches forward_model_orca.jl)
+#   - the JRA55, ECCO and ORCA bathymetry input data in the data directories of
+#     NumericalEarth (NUMERICALEARTH_DATA_DIRECTORY)
 #
 # A failure here is non-fatal to the sysimage build: build_sysimage.jl still
 # bakes everything compiled up to the point of failure. We therefore wrap the
@@ -23,7 +23,6 @@ include(joinpath(@__DIR__, "forward_model_orca.jl"))
 try
     run_member(Dict{String, Float64}();
                directory = mktempdir(; prefix = "sysimage_trace_"),
-               forcing_directory = get(ENV, "FORCING_DIR", joinpath(homedir(), "JRA55_data")),
                stop_time = 10 * OneDegree().time_step.initial_Δt)
 catch e
     @warn "precompile_workload failed; sysimage will still bake everything compiled so far" exception = (e, catch_backtrace())

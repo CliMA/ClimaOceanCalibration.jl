@@ -1,42 +1,3 @@
-# batched_slurm_backend.jl
-#
-# Submits ONE Slurm job per batch of `gpus_per_node` ensemble members, forking
-# `n_members` Julia subprocesses inside a single allocation, each pinned to its
-# own GPU via CUDA_VISIBLE_DEVICES. Polling is done on per-member checkpoint
-# files (more reliable than squeue when the batch job wraps many members).
-#
-# Designed against ClimaCalibrate v0.3.0. Extension points:
-#   * ClimaCalibrate.Backend.module_load_string(::BatchedSlurmGCPBackend)
-#   * ClimaCalibrate.Backend.make_job_script(::BatchedSlurmGCPBackend, body; ...)
-#   * ClimaCalibrate.Calibration.run_iteration(backend::BatchedSlurmGCPBackend, ...)
-
-import ClimaCalibrate
-v"0.3" ≤ pkgversion(ClimaCalibrate) < v"0.4" ||
-    error("batched_slurm_backend.jl requires ClimaCalibrate 0.3, found $(pkgversion(ClimaCalibrate))")
-import ClimaCalibrate: Backend, Calibration
-import ClimaCalibrate.Backend:
-    HPCBackend, SlurmBackend, SlurmConfig, JobInfo,
-    generate_directives, generate_env_vars
-import ClimaCalibrate.Calibration:
-    checkpoint_path,
-    path_to_iteration,
-    path_to_ensemble_member,
-    path_to_model_log,
-    model_completed,
-    model_started,
-    write_model_started
-import TOML
-import Dates
-
-const GPUS_PER_NODE = 8
-const THREADS_PER_MEMBER = 12
-
-# Optional PackageCompiler sysimage for the per-member forward-model processes.
-# Set by the launch scripts (run_CATKE_GM_calibration_orca[_nogm].slurm) via the
-# CALIBRATION_SYSIMAGE env var to a path on the shared filesystem. When unset or
-# missing, member launches run without --sysimage (current behavior).
-const SYSIMAGE = get(ENV, "CALIBRATION_SYSIMAGE", "")
-
 # ----------------------------------------------------------------------
 # Pre-emption-safe state: persistent per-iteration ledger of submitted
 # Slurm job IDs + sacct-based liveness check + extended checkpoint states.
@@ -137,7 +98,7 @@ end
 """
     BatchedSlurmGCPBackend <: SlurmBackend
 
-A v0.3.0 SlurmBackend that submits one Slurm job per batch of
+A Slurm backend that submits one Slurm job per batch of
 `gpus_per_node` ensemble members and runs them in parallel on one node.
 """
 struct BatchedSlurmGCPBackend <: SlurmBackend
@@ -146,7 +107,7 @@ struct BatchedSlurmGCPBackend <: SlurmBackend
     gpus_per_node::Int
 end
 
-function BatchedSlurmGCPBackend(config::SlurmConfig; gpus_per_node = GPUS_PER_NODE)
+function BatchedSlurmGCPBackend(config::SlurmConfig; gpus_per_node = 8)
     return BatchedSlurmGCPBackend(config, JobInfo[], gpus_per_node)
 end
 
@@ -177,10 +138,7 @@ echo "  Julia: \$(julia +1.13.3 --version)"
 """
 end
 
-# Override make_job_script: the default SlurmBackend version wraps the body in
-# `srun --output=...`, which is wrong for our forked-subprocess pattern. We
-# emit the script frame ourselves but reuse generate_directives / generate_env_vars /
-# module_load_string from the v0.3.0 API.
+# The members are subprocesses of the batch script, so the script has no `srun`
 function ClimaCalibrate.Backend.make_job_script(
     backend::BatchedSlurmGCPBackend,
     job_body;
@@ -204,13 +162,8 @@ exit 0
 end
 
 # ----------------------------------------------------------------------
-# Per-member checkpoint-file polling (ported verbatim from the v0.1 backend)
+# Per-member checkpoint-file polling
 # ----------------------------------------------------------------------
-write_model_failed(output_dir, iteration, member) =
-    open(checkpoint_path(output_dir, iteration, member), "w") do io
-        write(io, "failed")
-    end
-
 function model_finished(output_dir, iteration, member)
     file = checkpoint_path(output_dir, iteration, member)
     !isfile(file) && return false
@@ -298,9 +251,9 @@ function batched_job_body(
     n_gpus = length(members)
     interface_jld2 = joinpath(output_dir, "interface.jld2")
 
-    # Bake the sysimage flag (resolved in the driver process) into each member
-    # command, so member subshells need no env propagation.
-    sysimage_flag = (!isempty(SYSIMAGE) && isfile(SYSIMAGE)) ? "--sysimage=$SYSIMAGE" : ""
+    # Optional PackageCompiler sysimage of the member processes
+    sysimage = get(ENV, "CALIBRATION_SYSIMAGE", "")
+    sysimage_flag = isfile(sysimage) ? "--sysimage=$sysimage" : ""
 
     launch_blocks = String[]
     for (gpu_idx, member) in enumerate(members)
@@ -327,7 +280,7 @@ function batched_job_body(
     mkdir -p "\$(dirname "$member_ckpt")"
     echo "in_progress" > "$member_ckpt"
     echo "[Member $member] Starting on GPU $gpu_id at \$(date)"
-    script -q -c "julia +1.13.3 --threads=$(THREADS_PER_MEMBER) $sysimage_flag $exeflags --project=$experiment_dir -e \\\"
+    script -q -c "julia +1.13.3 --threads=$threads_per_member $sysimage_flag $exeflags --project=$experiment_dir -e \\\"
         import ClimaCalibrate as CAL
         iteration = $iter
         member = $member
@@ -401,9 +354,6 @@ end
 # ----------------------------------------------------------------------
 # Build a per-batch backend whose SlurmConfig has the right directives
 # (nodes=1, ntasks=n_gpus, gres=gpu:n_gpus) overlaid on the shared config.
-# Uses the public SlurmConfig(; directives, modules, env_vars) constructor
-# so we benefit from time formatting, GPU/CPU CLIMACOMMS_DEVICE inference,
-# and uniqueness checks.
 # ----------------------------------------------------------------------
 function batch_backend(parent::BatchedSlurmGCPBackend, n_gpus::Integer)
     shared = parent.hpc_config
@@ -425,12 +375,6 @@ function batch_backend(parent::BatchedSlurmGCPBackend, n_gpus::Integer)
     return BatchedSlurmGCPBackend(batch_cfg, parent.job_records, parent.gpus_per_node)
 end
 
-# ----------------------------------------------------------------------
-# Override Calibration.run_iteration for our batched backend.
-# v0.3.0 calibrate() calls run_iteration with this exact signature:
-#   run_iteration(backend, iter, ensemble_size, output_dir,
-#                 model_interface_filepath, experiment_dir, exeflags)
-# ----------------------------------------------------------------------
 function ClimaCalibrate.Calibration.run_iteration(
     backend::BatchedSlurmGCPBackend,
     iter,
@@ -507,7 +451,7 @@ function ClimaCalibrate.Calibration.run_iteration(
             body = batched_job_body(iter, batch_members, output_dir,
                                     model_interface_filepath, experiment_dir, exeflags)
             bbackend = batch_backend(backend, n_gpus)
-            script_str = Backend.make_job_script(
+            script_str = ClimaCalibrate.Backend.make_job_script(
                 bbackend, body;
                 job_name = "iter$(iter)_batch$(batch_idx)",
                 output   = joinpath(iter_path, "batch_$(batch_idx).log"),
@@ -517,7 +461,7 @@ function ClimaCalibrate.Calibration.run_iteration(
             write(sbatch_filepath, script_str)
             @info "Wrote sbatch script to: $sbatch_filepath"
 
-            job_info = Backend.submit_job(backend, script_str)
+            job_info = submit_job(backend, script_str)
             @info "Submitted batched job $(job_info.id) for iteration $iter batch $batch_idx (members: $batch_members)"
             update_ledger!(output_dir, iter, batch_members, string(job_info.id), batch_idx)
         end
