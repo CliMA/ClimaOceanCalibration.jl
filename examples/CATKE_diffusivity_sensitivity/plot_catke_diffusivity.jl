@@ -15,7 +15,6 @@ using SeawaterPolynomials
 using SeawaterPolynomials.TEOS10: TEOS10EquationOfState
 using Statistics
 using Printf
-using Dates: month
 
 settings = ArgParseSettings()
 @add_arg_table! settings begin
@@ -67,6 +66,7 @@ run_labels = isempty(arguments["run-labels"]) ? run_label.(diffusivity_scales) :
 averaging_window = (first_year * 365days + 1, last_year * 365days + 1)
 outputs = [OMIPOutput(joinpath(runs_directory, name); prefix = name, label, averaging_window)
            for (name, label) in zip(run_names, run_labels)]
+arguments["reference-run"] in run_names || error("--reference-run $(arguments["reference-run"]) is not one of the runs $run_names")
 reference = outputs[findfirst(==(arguments["reference-run"]), run_names)]
 perturbed = filter(o -> o !== reference, outputs)
 run_number(o) = findfirst(==(o), outputs)
@@ -139,6 +139,27 @@ difference_panels(title, data) = [o === reference ? nothing : (string(o.label, "
 ##### CATKE diffusivities and turbulent kinetic energy
 #####
 
+# The profile on the levels `z` (bottom to top), interpolated to the levels `zʳ`; `NaN` below the deepest value
+function interpolated_profile(profile, z, zʳ)
+    return map(zʳ) do depth
+        k⁺ = searchsortedfirst(z, depth)
+        k⁺ > length(z) && return profile[end]
+        k⁺ == 1 && return z[1] == depth ? profile[1] : NaN
+        weight = (depth - z[k⁺ - 1]) / (z[k⁺] - z[k⁺ - 1])
+        (1 - weight) * profile[k⁺ - 1] + weight * profile[k⁺]
+    end
+end
+
+"""
+`profiles` of `o`, as `(position, level)`, on the levels of the reference run. Runs at different resolutions have
+different levels. `depths(o)` gives the levels of `o`.
+"""
+function at_reference_depths(o, profiles, depths = Ext.depths)
+    z, zʳ = depths(o), depths(reference)
+    z == zʳ && return profiles
+    return permutedims(hcat((interpolated_profile(profile, z, zʳ) for profile in eachrow(profiles))...))
+end
+
 interface_depths(o) = Ext.cached(() -> collect(znodes(Ext.model_grid(o), Face()))[2:end-1], o, :interface_depths)
 interface_mask(o) = Ext.cached(() -> (mask = Ext.ocean_mask(o); mask[:, :, 2:end] .& mask[:, :, 1:end-1]), o, :interface_mask)
 
@@ -155,8 +176,9 @@ diffusivity_rows(name, symbol) =
     [panel_row([section("$(o.label): log₁₀ zonal-mean $symbol", latitudes, interface_depths(o), logarithm.(log10, zonal_diffusivity(o, name)))
                 for o in outputs], range(-6, 0, length = 13), :viridis, "log₁₀ $symbol (m² s⁻¹)"; depth_limit = 500),
      panel_row([o === reference ? nothing :
-                section("$(o.label): log₂($symbol / control $symbol)", latitudes, interface_depths(o),
-                        log_ratio(zonal_diffusivity(o, name), zonal_diffusivity(reference, name))) for o in outputs],
+                section("$(o.label): log₂($symbol / control $symbol)", latitudes, interface_depths(reference),
+                        log_ratio(at_reference_depths(o, zonal_diffusivity(o, name), interface_depths),
+                                  zonal_diffusivity(reference, name))) for o in outputs],
                range(-2, 2, length = 17), :balance, "log₂ ratio"; depth_limit = 500)]
 
 # Means of the zonal means over bands of latitude and ranges of depth [m], weighted by the cosine of latitude
@@ -171,13 +193,16 @@ function band_mean(zonal, z, in_band, (shallow, deep))
     return sum(ifelse.(isfinite.(values), values, 0) .* weights) / sum(weights)
 end
 
-if all(name -> any(contains("_diffusivities"), readdir(joinpath(runs_directory, name))), run_names)
+every_run_saved(group) = all(name -> any(contains("_" * group), readdir(joinpath(runs_directory, name))), run_names)
+
+if every_run_saved("diffusivities")
     save_figure("catke_diffusivities",
         sections_figure([diffusivity_rows("difvho", "κc")...,
                          diffusivity_rows("difvmo", "κu")...,
                          panel_row([o === reference ? nothing :
-                                    section("$(o.label): log₂(e / control e)", latitudes, Ext.depths(o),
-                                            log_ratio(zonal_turbulent_kinetic_energy(o), zonal_turbulent_kinetic_energy(reference)))
+                                    section("$(o.label): log₂(e / control e)", latitudes, Ext.depths(reference),
+                                            log_ratio(at_reference_depths(o, zonal_turbulent_kinetic_energy(o)),
+                                                      zonal_turbulent_kinetic_energy(reference)))
                                     for o in outputs], range(-2, 2, length = 17), :balance, "log₂ ratio"; depth_limit = 500)]))
 
     open(joinpath(figure_directory, "catke_diffusivities.csv"), "w") do io
@@ -245,79 +270,24 @@ const g = Oceananigans.defaults.gravitational_acceleration
 potential_buoyancy(Θ, S) =
     - g * SeawaterPolynomials.ρ′(Float64(Θ), Float64(S), 0.0, equation_of_state) / equation_of_state.reference_density
 
-const Δb★ = 2.87e-4
-const reference_depth = 10.0
+"""The monthly climatology of the mixed-layer depth of `o` over the averaging window, on the 1ᵒ map grid."""
+monthly_mld(o) = Ext.cached(() -> [Ext.regrid_to_map(o, abs.(m)) for m in Ext.monthly_means(o, "surface", "mlotst")], o, :monthly_mld)
 
-"""
-The depth at which the buoyancy `b` at cell centers `z` (bottom to top) has dropped by Δb★ from its value at 10 m,
-interpolated between the two levels on either side of the threshold as de Boyer Montégut et al. (2004) do, searching
-down to level `k_bottom`.
-"""
-function mixed_layer_depth(b, z, k_bottom)
-    zʳ = - reference_depth
-    k⁺ = findfirst(≥(zʳ), z)
-    k⁻ = k⁺ - 1
-    k⁻ < k_bottom && return - z[k_bottom]
-    bʳ = b[k⁻] + (zʳ - z[k⁻]) / (z[k⁺] - z[k⁻]) * (b[k⁺] - b[k⁻])
+"""The zonal and band means of every mixed-layer depth record of `o` through the whole run."""
+mld_series(o) = Ext.cached(o, :mld_series) do
+    depth = Ext.timeseries(o, "surface", "mlotst")
+    times = depth.times
+    zonal = fill(NaN, length(times), length(latitudes))
+    regional = fill(NaN, length(times), length(bands))
 
-    z₀, Δb₀ = zʳ, zero(bʳ)
-    for k in k⁻:-1:k_bottom
-        Δb = bʳ - b[k]
-        Δb ≥ Δb★ && return - (z₀ + (z[k] - z₀) * (Δb★ - Δb₀) / (Δb - Δb₀))
-        z₀, Δb₀ = z[k], Δb
-    end
-    return - z[k_bottom]
-end
-
-"""
-The mixed-layer depth of every 15-day record of `o` on the 1ᵒ map grid, from the potential buoyancy of its
-temperature and salinity: its monthly climatology over the averaging window, and its zonal and band means through
-the whole run.
-"""
-recomputed_mld(o) = Ext.cached(o, :recomputed_mld) do
-    temperature = Ext.timeseries(o, "fields", "to")
-    salinity = Ext.timeseries(o, "fields", "so")
-    times = temperature.times
-    window = Ext.window_records(o, times)
-    months = month.(Ext.record_dates(o, times))
-    mask = Ext.ocean_mask(o)
-    z = Ext.depths(o)
-    Nx, Ny, Nz = size(mask)
-    k_bottom = [something(findfirst(view(mask, i, j, :)), Nz + 1) for i in 1:Nx, j in 1:Ny]
-
-    Nt = length(times)
-    zonal = fill(NaN, Nt, length(latitudes))
-    regional = fill(NaN, Nt, length(bands))
-    sums = [zeros(length(longitudes), length(latitudes)) for _ in 1:12]
-    counts = zeros(Int, 12)
-    depth = fill(NaN, Nx, Ny)
-
-    for n in 1:Nt
-        T = Ext.record_array(temperature, n)
-        S = Ext.record_array(salinity, n)
-        Threads.@threads for j in 1:Ny
-            b = zeros(Nz)
-            for i in 1:Nx
-                k_bottom[i, j] > Nz && continue
-                for k in k_bottom[i, j]:Nz
-                    b[k] = potential_buoyancy(T[i, j, k], S[i, j, k])
-                end
-                depth[i, j] = mixed_layer_depth(b, z, k_bottom[i, j])
-            end
-        end
-        depth_map = Ext.regrid_to_map(o, depth)
+    for n in eachindex(times)
+        depth_map = Ext.regrid_to_map(o, abs.(Ext.record_array(depth, n)))
         zonal[n, :] .= zonal_mean_map(depth_map)
         regional[n, :] .= [regional_mean(depth_map, band) for band in bands]
-        if n in window
-            sums[months[n]] .+= depth_map
-            counts[months[n]] += 1
-        end
     end
 
-    (; years = times ./ 365days, zonal, regional, monthly = sums ./ counts)
+    (; years = times ./ 365days, zonal, regional)
 end
-
-monthly_mld(o) = recomputed_mld(o).monthly
 
 observed_everywhere = let observed = Ext.boyer_montegut_mixed_layer_depth()
     compared = reduce(.&, isfinite.(m) for m in observed) .& isfinite.(monthly_mld(reference)[1])
@@ -437,15 +407,18 @@ save_figure("mld_zonal_extrema",
 
 save_figure("mld_hovmoller",
     Ext.omip_figure(length(outputs), 1; column_width = 640, row_height = 420) do figure
-        control = recomputed_mld(reference)
+        control = mld_series(reference)
         axis = Axis(figure[1, 1]; title = "control: zonal-mean MLD", xlabel = "Year", ylabel = "Latitude")
         plot = heatmap!(axis, control.years, latitudes, log10.(control.zonal); colormap = Ext.mixed_layer_colormap, colorrange = (1, 3))
         Colorbar(figure[2, 1], plot; label = "log₁₀ MLD (m)", vertical = false, flipaxis = false, width = Relative(0.7))
         for (c, o) in enumerate(perturbed)
-            series = recomputed_mld(o)
-            Nt = min(length(series.years), length(control.years))
+            series = mld_series(o)
+            # The records of the two runs at the same times
+            matching = [findfirst(year -> abs(year - control_year) < 1e-3, series.years) for control_year in control.years]
+            shared = findall(!isnothing, matching)
             axis = Axis(figure[1, c + 1]; title = "log₂($(o.label) MLD / control MLD)", xlabel = "Year", ylabel = "Latitude")
-            plot = heatmap!(axis, series.years[1:Nt], latitudes, log2.(series.zonal[1:Nt, :] ./ control.zonal[1:Nt, :]);
+            plot = heatmap!(axis, control.years[shared], latitudes,
+                            log2.(series.zonal[Int.(matching[shared]), :] ./ control.zonal[shared, :]);
                             colormap = :balance, colorrange = (-1, 1))
             Colorbar(figure[2, c + 1], plot; label = "log₂ ratio", vertical = false, flipaxis = false, width = Relative(0.7))
         end
@@ -456,7 +429,7 @@ save_figure("mld_regional_series",
         axes = map(enumerate(bands)) do (r, band)
             axis = Ext.time_axis(figure[1, r]; title = band[1], ylabel = "MLD (m)")
             for o in outputs
-                series = recomputed_mld(o)
+                series = mld_series(o)
                 Ext.run_lines!(axis, series.years, series.regional[:, r], run_number(o), o.label)
             end
             vspan!(axis, first_year, last_year; color = (:gray, 0.15))
@@ -476,30 +449,15 @@ end
 @info "Saved mld_regions.csv"
 
 #####
-##### Temperature against the World Ocean Atlas, and the surface
+##### The surface, and temperature against the World Ocean Atlas
 #####
-
-zonal_temperature_bias(o) = Ext.zonal_sections(o).temperature .- Ext.zonal_sections(o).atlas_temperature
-zonal_section(title, o, data) = section(title, latitudes, Ext.depths(o), data)
-
-save_figure("zonal_temperature",
-    sections_figure([panel_row([zonal_section("$(o.label): zonal-mean T − WOA", o, zonal_temperature_bias(o)) for o in outputs],
-                               range(-3, 3, length = 13), :balance, "ᵒC"),
-                     panel_row([o === reference ? nothing :
-                                zonal_section("$(o.label) − control: zonal-mean T", o,
-                                              Ext.zonal_sections(o).temperature .- Ext.zonal_sections(reference).temperature)
-                                for o in outputs], range(-1.5, 1.5, length = 13), :balance, "ᵒC"),
-                     panel_row([o === reference ? nothing :
-                                zonal_section("$(o.label) − control: zonal-mean S", o,
-                                              Ext.zonal_sections(o).salinity .- Ext.zonal_sections(reference).salinity)
-                                for o in outputs], range(-0.3, 0.3, length = 13), :balance, "g kg⁻¹")]))
 
 save_figure("sea_surface",
     maps_figure([map_row(run_panels("SST − WOA", Ext.sea_surface_temperature_bias_map), :balance, (-3, 3), "ᵒC"),
                  map_row(difference_panels("SST", Ext.sea_surface_temperature_bias_map), :balance, (-1, 1), "ᵒC"),
                  map_row(difference_panels("net heat flux into the ocean", Ext.net_heat_flux_map), :balance, (-30, 30), "W m⁻²")]))
 
-save_figure("mean_profile_drift",
+every_run_saved("averages") && save_figure("mean_profile_drift",
     Ext.omip_figure(2, 1; column_width = 480, row_height = 520) do figure
         panels = (("horizontal-mean temperature drift", "to_h", "ᵒC"), ("horizontal-mean salinity drift", "so_h", "g kg⁻¹"))
         axes = map(enumerate(panels)) do (c, (title, name, unit))
@@ -507,7 +465,8 @@ save_figure("mean_profile_drift",
                         ylabel = "Depth (m)")
             initial = Ext.profile_series(reference, name)[1, :]
             for o in outputs
-                Ext.run_lines!(axis, Ext.mean_profile(o, name) .- initial, Ext.depths(o), run_number(o), o.label)
+                drift = interpolated_profile(Ext.mean_profile(o, name), Ext.depths(o), Ext.depths(reference)) .- initial
+                Ext.run_lines!(axis, drift, Ext.depths(reference), run_number(o), o.label)
             end
             vlines!(axis, 0; color = (:black, 0.4), linewidth = 1)
             ylims!(axis, -1500, 0)
@@ -515,6 +474,26 @@ save_figure("mean_profile_drift",
         end
         Legend(figure[2, 1:2], axes[1]; orientation = :horizontal, framevisible = false)
     end)
+
+# The figures below need the three-dimensional fields, which run_quarter_degree_catke.jl writes only with --field-output
+every_run_saved("fields") || error("Not every run saved its three-dimensional fields: run them with --field-output")
+
+zonal_time_mean(o, name) = Ext.cached(() -> Ext.zonal_mean(o, Ext.time_mean(o, "fields", name)), o, Symbol(:zonal_, name))
+zonal_atlas_temperature(o) = Ext.cached(() -> Ext.zonal_mean(o, Ext.world_ocean_atlas(o).T), o, :zonal_atlas_temperature)
+zonal_temperature_bias(o) = zonal_time_mean(o, "to") .- zonal_atlas_temperature(o)
+zonal_section(title, o, data) = section(title, latitudes, Ext.depths(o), data)
+
+save_figure("zonal_temperature",
+    sections_figure([panel_row([zonal_section("$(o.label): zonal-mean T − WOA", o, zonal_temperature_bias(o)) for o in outputs],
+                               range(-3, 3, length = 13), :balance, "ᵒC"),
+                     panel_row([o === reference ? nothing :
+                                zonal_section("$(o.label) − control: zonal-mean T", reference,
+                                              at_reference_depths(o, zonal_time_mean(o, "to")) .- zonal_time_mean(reference, "to"))
+                                for o in outputs], range(-1.5, 1.5, length = 13), :balance, "ᵒC"),
+                     panel_row([o === reference ? nothing :
+                                zonal_section("$(o.label) − control: zonal-mean S", reference,
+                                              at_reference_depths(o, zonal_time_mean(o, "so")) .- zonal_time_mean(reference, "so"))
+                                for o in outputs], range(-0.3, 0.3, length = 13), :balance, "g kg⁻¹")]))
 
 #####
 ##### Profiles averaged over boxes
@@ -536,8 +515,8 @@ function box_profiles(λ, φ, wet, data, boxes)
     return profiles
 end
 
-box_profiles(o::OMIPOutput, data, boxes) =
-    box_profiles(Ext.center_longitudes(o), Ext.center_latitudes(o), Ext.ocean_mask(o), data, boxes)
+box_profiles(o::OMIPOutput, data, boxes) = at_reference_depths(o,
+    box_profiles(Ext.center_longitudes(o), Ext.center_latitudes(o), Ext.ocean_mask(o), data, boxes))
 
 """The mean of a map on the 1ᵒ grid over each box."""
 box_means(map, boxes) = [regional_mean(map, ("", latitude_range, longitude_range)) for (longitude_range, latitude_range) in boxes]
@@ -657,7 +636,8 @@ let z = Ext.depths(reference), atlas = Ext.world_ocean_atlas(reference)
             axes = [Axis(figure[r, c]; title, xlabel, ylabel = "Depth (m)")
                     for (r, (xlabel, _, _)) in enumerate(variables), (c, (title, _, _)) in enumerate(columns)]
             for (r, (_, atlas_data, run_data)) in enumerate(variables), (c, (_, o, mld)) in enumerate(columns)
-                profiles = box_profiles(reference, isnothing(o) ? atlas_data : run_data(o), profile_boxes)
+                profiles = isnothing(o) ? box_profiles(reference, atlas_data, profile_boxes) :
+                                          box_profiles(o, run_data(o), profile_boxes)
                 axis = axes[r, c]
                 for n in eachindex(profile_longitudes)
                     lines!(axis, profiles[n, upper], z[upper]; color = colors[n], linewidth = 2)

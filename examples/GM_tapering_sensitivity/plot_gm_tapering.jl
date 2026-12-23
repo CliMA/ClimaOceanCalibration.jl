@@ -61,12 +61,14 @@ run_name(max_slope) = "taper_" * string(max_slope)
 run_label(max_slope) = @sprintf("Sₘₐₓ = %g (%g×)", max_slope, max_slope / reference_slope)
 
 run_names = isempty(arguments["run-names"]) ? run_name.(max_slopes) : arguments["run-names"]
+length(run_names) == length(max_slopes) || error("--run-names needs one --max-slopes value for each run")
 run_labels = isempty(arguments["run-labels"]) ? run_label.(max_slopes) : arguments["run-labels"]
 reference_run = isempty(arguments["reference-run"]) ? run_name(reference_slope) : arguments["reference-run"]
 
 averaging_window = (first_year * 365days + 1, last_year * 365days + 1)
 outputs = [OMIPOutput(joinpath(runs_directory, name); prefix = name, label, averaging_window)
            for (name, label) in zip(run_names, run_labels)]
+reference_run in run_names || error("--reference-run $reference_run is not one of the runs $run_names")
 reference = outputs[findfirst(==(reference_run), run_names)]
 perturbed = filter(o -> o !== reference, outputs)
 max_slope_of = Dict(o.label => s for (o, s) in zip(outputs, max_slopes))

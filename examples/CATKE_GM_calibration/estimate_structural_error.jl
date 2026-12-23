@@ -1,19 +1,19 @@
 # Structural error of each field of the targets: the part of the residual of the central member of an iteration that
 # no linear combination of the responses of its paired members removes, with the values weighted as in the misfit,
 # less the observation variance. It only raises the structural error of a field. The targets with these errors go to
-# `calibration_data/decadal_targets_structural.jld2`, to start a calibration in a new directory with
-# `calibrate_catke_gm_decadal.jl --targets <file>`.
+# `calibration_data/targets_structural.jld2`, to start a calibration in a new directory with
+# `calibrate_catke_gm.jl --targets <file>`.
 #
-#   julia --project examples/CATKE_GM_decadal_calibration/estimate_structural_error.jl <output directory> <iteration>
+#   julia --project examples/CATKE_GM_calibration/estimate_structural_error.jl <output directory> <iteration>
 
 using ClimaCalibrate
 using LinearAlgebra
 
-include("data_processing_decadal.jl")
+include("data_processing.jl")
 
 output_directory, iteration = ARGS[1], parse(Int, ARGS[2])
 
-targets = load(joinpath(@__DIR__, "calibration_data", "decadal_targets.jld2"), "targets")
+targets = load(joinpath(@__DIR__, "calibration_data", "targets.jld2"), "targets")
 redundancy = load(joinpath(@__DIR__, "calibration_data", "redundancy.jld2"), "redundancy")
 ranges = field_ranges(targets)
 y = reduce(vcat, [field.y for field in targets])
@@ -46,4 +46,4 @@ for name in keys(targets)
     @info "$name" previous = targets[name].structural_error estimated = structural[name].structural_error
 end
 
-jldsave(joinpath(@__DIR__, "calibration_data", "decadal_targets_structural.jld2"); targets = structural)
+jldsave(joinpath(@__DIR__, "calibration_data", "targets_structural.jld2"); targets = structural)
