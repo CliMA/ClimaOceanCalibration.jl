@@ -10,7 +10,7 @@
 # calibration_metadata.jld2 when not already defined by the controller.
 #
 # Both the parent driver (calibrate_catke_gm.jl) and the child forward-model
-# script (see batched_job_body in batched_slurm_backend.jl) set `output_dir`
+# script (see batched_job_body in src/Backend) set `output_dir`
 # before including this file, so the @isdefined check below passes in both
 # contexts.
 

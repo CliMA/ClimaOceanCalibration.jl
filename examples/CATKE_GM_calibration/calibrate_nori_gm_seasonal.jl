@@ -14,6 +14,7 @@ isdefined(ClimaCalibrate, :Backend) || error(
     "calibrate_nori_seasonal.jl requires ClimaCalibrate v0.3.x; " *
     "the active project appears to resolve an older ClimaCalibrate.")
 using ClimaCalibrate.Backend: SlurmConfig
+using ClimaOceanCalibration.Backend: BatchedSlurmGCPBackend
 using EnsembleKalmanProcesses
 using EnsembleKalmanProcesses.ParameterDistributions
 using LinearAlgebra
@@ -163,7 +164,6 @@ jldopen(metadata_path, "w") do file
     file["n_months"]           = SEASONAL_N_MONTHS
 end
 
-include(joinpath(@__DIR__, "batched_slurm_backend.jl"))
 include(joinpath(@__DIR__, "model_interface_nori_seasonal.jl"))
 
 interface = NORiSeasonalInterface()

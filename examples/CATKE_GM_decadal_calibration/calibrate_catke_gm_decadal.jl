@@ -9,6 +9,7 @@
 using ArgParse
 using ClimaCalibrate
 using ClimaCalibrate.Backend: SlurmConfig
+using ClimaOceanCalibration.Backend: BatchedDerechoBackend, BatchedSlurmGCPBackend
 using ClimaOcean: OneDegree
 using ConstructionBase: getproperties
 using Distributions
@@ -46,8 +47,6 @@ end
 arguments = parse_args(settings)
 
 include("model_interface_decadal.jl")
-include(joinpath(@__DIR__, "..", "CATKE_GM_calibration", "batched_slurm_backend.jl"))
-include(joinpath(@__DIR__, "..", "CATKE_GM_calibration", "batched_pbs_backend.jl"))
 
 #####
 ##### Priors of the scalings

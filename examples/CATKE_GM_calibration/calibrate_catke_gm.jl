@@ -15,6 +15,7 @@ isdefined(ClimaCalibrate, :Backend) || error(
     "the active project appears to resolve an older ClimaCalibrate."
 )
 using ClimaCalibrate.Backend: SlurmConfig
+using ClimaOceanCalibration.Backend: BatchedSlurmGCPBackend
 using EnsembleKalmanProcesses
 using EnsembleKalmanProcesses.ParameterDistributions
 using LinearAlgebra
@@ -216,8 +217,6 @@ jldopen(metadata_path, "w") do file
     file["use_gm"]             = use_gm
 end
 
-# v0.3.0 backend + interface
-include(joinpath(@__DIR__, "batched_slurm_backend.jl"))
 include(joinpath(@__DIR__, "model_interface.jl"))
 
 interface = CATKEGMInterface()

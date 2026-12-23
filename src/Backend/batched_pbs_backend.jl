@@ -1,25 +1,12 @@
-# Backend of ClimaCalibrate for Derecho that runs the members of an iteration four to a PBS job, each on one GPU of
-# the node, and submits a member again when its job ends before the member completes.
-#
-#   backend = BatchedDerechoBackend(time = 720)
-#   ClimaCalibrate.calibrate(backend, ekp, interface, iterations, priors, output_directory)
-#
-# The jobs take their environment from the process that calls `calibrate`.
-
-using ClimaCalibrate
-using ClimaCalibrate.Backend: DerechoBackend, HPCBackend, JobInfo, generate_directives, iscompleted, submit_job
-using ClimaCalibrate.Calibration: checkpoint_path, path_to_ensemble_member, path_to_iteration, path_to_model_log,
-                                  write_model_started
-
-const gpus_per_node = 4
-const cpus_per_gpu = 16
-const threads_per_member = 12
+const derecho_gpus_per_node = 4
+const derecho_cpus_per_gpu = 16
 
 """
     BatchedDerechoBackend(; submissions = 3, poll_interval = 300, directives...)
 
-Backend that runs up to $gpus_per_node members in one PBS job, with the `directives` of `ClimaCalibrate.PBSConfig`.
-A member is submitted `submissions` times at most, and the members are polled every `poll_interval` seconds.
+Backend that runs up to $derecho_gpus_per_node members in one PBS job, with the `directives` of `ClimaCalibrate.PBSConfig`.
+A member is submitted `submissions` times at most, and the members are polled every `poll_interval` seconds. The jobs
+take their environment from the process that calls `ClimaCalibrate.calibrate`.
 """
 struct BatchedDerechoBackend <: HPCBackend
     derecho :: DerechoBackend
@@ -67,7 +54,7 @@ The PBS script that runs each of `members` on one of the GPUs of the job and mar
 """
 function batch_script(backend, iter, members, output_dir, model_interface_filepath, experiment_dir, exeflags)
     config = deepcopy(backend.derecho.hpc_config)
-    config.directives[:cpus_per_task] = cpus_per_gpu * length(members)
+    config.directives[:cpus_per_task] = derecho_cpus_per_gpu * length(members)
     config.directives[:gpus_per_task] = length(members)
 
     launches = map(enumerate(members)) do (index, member)
@@ -105,7 +92,7 @@ function ClimaCalibrate.Calibration.run_iteration(backend::BatchedDerechoBackend
         idle = findall(==(:idle), states)
         retried = filter(member -> length(submitted_jobs(output_dir, iter, member)) < backend.submissions, idle)
 
-        for members in Iterators.partition(retried, gpus_per_node)
+        for members in Iterators.partition(retried, derecho_gpus_per_node)
             foreach(member -> write_model_started(output_dir, iter, member), members)
             script = batch_script(backend, iter, members, output_dir, model_interface_filepath, experiment_dir, exeflags)
             job = submit_job(backend.derecho, script)

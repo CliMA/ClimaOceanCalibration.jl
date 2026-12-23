@@ -14,6 +14,7 @@ isdefined(ClimaCalibrate, :Backend) || error(
     "calibrate_catke_gm_seasonal.jl requires ClimaCalibrate v0.3.x; " *
     "the active project appears to resolve an older ClimaCalibrate.")
 using ClimaCalibrate.Backend: SlurmConfig
+using ClimaOceanCalibration.Backend: BatchedSlurmGCPBackend
 using EnsembleKalmanProcesses
 using EnsembleKalmanProcesses.ParameterDistributions
 using LinearAlgebra
@@ -172,8 +173,6 @@ jldopen(metadata_path, "w") do file
     file["n_months"]           = SEASONAL_N_MONTHS
 end
 
-# v0.3.0 backend + seasonal interface
-include(joinpath(@__DIR__, "batched_slurm_backend.jl"))
 include(joinpath(@__DIR__, "model_interface_seasonal.jl"))
 
 interface = CATKEGMSeasonalInterface()
