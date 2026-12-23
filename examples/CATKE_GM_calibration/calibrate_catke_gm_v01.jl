@@ -90,7 +90,7 @@ const catke_param_names = (
 const gm_param_names = ()
 
 # Where the precomputed WOA-on-ORCA file lives (see precompute_woa_orca.jl)
-const woa_file = abspath(joinpath(@__DIR__, "calibration_data", "woa_orca_grid.jld2"))
+const woa_file = abspath(joinpath(@__DIR__, "calibration_data", "woa_one_degree.jld2"))
 isfile(woa_file) || error("""
     WOA-on-ORCA cache not found at:
         $woa_file
