@@ -1,5 +1,4 @@
-# Figure 33: the calibration target itself (cf. plot_tropical_target_bias in
-# examples/CATKE_GM_calibration/calibration_plots.jl). Tropical (|lat| <= 20°)
+# Figure 33: tropical (|lat| <= 20°)
 # lon-index × latitude heatmap of the T and S bias vs WOA, vertically averaged
 # over the upper |z_min| m (default 400 m), time-averaged over the case window.
 # Land cells are NaN-masked to light grey.

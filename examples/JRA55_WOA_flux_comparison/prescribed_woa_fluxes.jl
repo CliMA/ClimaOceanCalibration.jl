@@ -18,10 +18,8 @@
 #
 # Environment-variable configuration (defaults in parentheses):
 #   FLUX_CONFIG   corrected | ncar                     (corrected)
-#   START_YEAR    first JRA55 year                     (1958 — same start as the
-#                 calibrate_catke_gm_seasonal.jl forward runs / omip_simulation)
-#   STOP_YEARS    run length in years (may be fractional)  (5, matching the
-#                 calibration's simulation_length)
+#   START_YEAR    first JRA55 year                     (1958)
+#   STOP_YEARS    run length in years (may be fractional)  (5)
 #   REPEAT_YEAR   "true" → RepeatYearJRA55 (single repeating year; small-download
 #                 demo mode). Default "false" → MultiYearJRA55.
 #   DT_HOURS      coupling time step in hours          (1.0; must divide 730)
@@ -134,7 +132,6 @@ Nx, Ny, Nzs = size(grid)
 # ============================================
 # WOA23 monthly SST/SSS slabs (cyclic FieldTimeSeries)
 # ============================================
-# Same load path as examples/CATKE_GM_calibration/precompute_woa_monthly_zonal.jl.
 # PrescribedOcean expects temperature in KELVIN (temperature_units = DegreesKelvin);
 # WOA t_an is in-situ °C. At the surface in-situ ≈ potential ≈ conservative T, so
 # no TEOS-10 conversion is applied (see PLAN.md §5.5). Salinity: practical, psu.

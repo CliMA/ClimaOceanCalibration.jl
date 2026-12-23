@@ -7,7 +7,6 @@
 #
 # Usage:
 #   ./launch_fluxes.sh                          # corrected (COARE 3.6), 1958+5yr
-#                                               # (same start/length as the seasonal-calibration forward runs)
 #   FLUX_CONFIG=ncar ./launch_fluxes.sh         # Large & Yeager (OMIP-2 protocol)
 #   STOP_YEARS=2 ./launch_fluxes.sh             # 2-year smoke test
 #   SCRIPT_ONLY=true ./launch_fluxes.sh         # print the run command, no sbatch

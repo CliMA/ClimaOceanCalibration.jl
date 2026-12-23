@@ -63,8 +63,7 @@ nmonths    = length(month_keys)
 navailable = nmonths ÷ 12
 navailable ≥ 1 || error("need at least 12 complete months, found $nmonths")
 # CLIM_YEARS: how many trailing years enter the climatology (default: all
-# complete years). CLIM_YEARS=1 mirrors the seasonal calibration's
-# last-year-of-run target convention.
+# complete years).
 nyears = clamp(parse(Int, get(ENV, "CLIM_YEARS", string(navailable))), 1, navailable)
 used = month_keys[end-12nyears+1:end]   # last `nyears` complete years
 @info "Input: $nmonths months; climatology over the last $nyears years (months $(first(used))–$(last(used)))"
