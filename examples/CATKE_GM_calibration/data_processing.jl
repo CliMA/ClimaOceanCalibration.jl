@@ -1,164 +1,175 @@
-# data_processing.jl
-# Tropical-belt observation/model extraction utilities for the ORCA-grid
-# CATKE+GM calibration.
-#
-# Model output and WOA both live on the ORCA grid, so there is no
-# regridding step — we just slice by latitude / depth, drop NaNs, and
-# concatenate [T..., S...] into a single observation vector.
+# Reduction of monthly temperature, salinity and mixed-layer depth to the targets of the calibration. Model
+# output and observations take the same steps from the 1ᵒ latitude-longitude grid of the observations onward: layer
+# means, box means over the cells that both cover, and the mask of the target.
 
-using Oceananigans
-using Oceananigans.Grids: φnodes, znodes
-using Oceananigans.Fields: Field, CenterField, location, interior
-using Oceananigans.Architectures: on_architecture
-using Oceananigans.ImmersedBoundaries: mask_immersed_field!
-using JLD2
-using LinearAlgebra
-using Statistics
-using NaNStatistics
 using ClimaOcean: OneDegree, omip_grid
+using ConservativeRegridding
+using JLD2
+using Oceananigans
+using Oceananigans.Grids: znodes
+using Oceananigans.ImmersedBoundaries: inactive_node
+using Statistics
 
-const DEFAULT_LAT_RANGE = (-20.0, 20.0)
-const DEFAULT_Z_MIN     = -200.0
+const degree_grid = LatitudeLongitudeGrid(CPU(); size = (360, 180, 1), longitude = (-180, 180), latitude = (-90, 90), z = (0, 1))
+const latitudes = -89.5:89.5
+
+# Layer edges [m], the 1ᵒ cells in longitude and latitude of each box, and the rows of boxes kept:
+# 2ᵒ boxes of 20ᵒS–20ᵒN to 300 m, and zonal means of 65ᵒS–40ᵒS to 2000 m
+const tropical = (layers = [0, 10, 20, 30, 50, 75, 100, 125, 150, 200, 250, 300], box = (2, 2), rows = 36:55)
+const southern = (layers = [0:50:500; 750:250:2000], box = (360, 1), rows = 26:50)
+const mixed_layer_box = (2, 2)
 
 """
-    member_has_output(member_dir, filename_prefix) -> Bool
+    layer_average(values, depth_faces, layers)
 
-True if `member_dir` exists and contains at least one forward-model output
-file (the `<prefix>_<years>year_average.jld2` mean or any `<prefix>_*means.jld2`
-diagnostic). False when the run failed or the batch job died before writing
-anything, so callers can skip the member instead of warning per missing file.
+Thickness-weighted mean of the finite `values[i, j, k]`, whose cell `k` lies between the depths `depth_faces[k]` and
+`depth_faces[k + 1]`, over each layer between consecutive edges of `layers`, and the fraction of each layer that the
+finite values cover.
 """
-function member_has_output(member_dir::AbstractString, filename_prefix::AbstractString = "orca_calib")
-    isdir(member_dir) || return false
-    return any(readdir(member_dir)) do f
-        startswith(f, filename_prefix) &&
-            (occursin(r"_\d+(\.\d+)?year_average\.jld2$", f) || occursin(r"means\.jld2$", f))
+function layer_average(values, depth_faces, layers)
+    Nx, Ny, Nz = size(values)
+    Nl = length(layers) - 1
+    sums = zeros(Nx, Ny, Nl)
+    thickness = zeros(Nx, Ny, Nl)
+
+    for l in 1:Nl, k in 1:Nz
+        overlap = min(depth_faces[k + 1], layers[l + 1]) - max(depth_faces[k], layers[l])
+        overlap > 0 || continue
+        for j in 1:Ny, i in 1:Nx
+            if isfinite(values[i, j, k])
+                sums[i, j, l] += overlap * values[i, j, k]
+                thickness[i, j, l] += overlap
+            end
+        end
+    end
+
+    return sums ./ thickness, thickness ./ reshape(diff(layers), 1, 1, Nl)
+end
+
+"""
+    box_average(values, weights, box)
+
+Mean of `values[i, j, ...]` on the 1ᵒ grid over boxes of `box[1]` by `box[2]` cells, weighted by `weights` and the
+cell area, and the fraction of the area of each box that carries weight.
+"""
+function box_average(values, weights, box)
+    area = cosd.(latitudes)'
+    boxes(a) = dropdims(sum(reshape(a, box[1], 360 ÷ box[1], box[2], 180 ÷ box[2], size(a)[3:end]...); dims = (1, 3)); dims = (1, 3))
+    total = boxes(weights .* area)
+    return boxes(@. ifelse(weights > 0, values, 0) * weights * area) ./ total, total ./ boxes(area .* one.(weights))
+end
+
+"""
+    block_values(monthly, depth_faces, block, valid)
+
+The means of each of the `monthly` 1ᵒ fields over the layers and boxes of `block`, over the finite cells of `valid`, as an
+array of longitude, latitude, layer and month.
+"""
+function block_values(monthly, depth_faces, block, valid)
+    layered = [first(layer_average(c, depth_faces, block.layers)) for c in monthly]
+    return stack(first(box_average(c, valid .& isfinite.(c), block.box))[:, block.rows, :] for c in layered)
+end
+
+"""
+    mixed_layer_extremes(monthly, valid)
+
+The logarithms of the largest and of the smallest of the `monthly` mixed-layer depths, averaged over 2ᵒ boxes of the
+cells of `valid`.
+"""
+function mixed_layer_extremes(monthly, valid)
+    boxes = stack(first(box_average(h, valid, mixed_layer_box)) for h in monthly)
+    return log.(dropdims(maximum(boxes; dims = 3); dims = 3)), log.(dropdims(minimum(boxes; dims = 3); dims = 3))
+end
+
+"""
+    degree_regridder(grid)
+
+The conservative regridder from the cell centers of `grid` to the 1ᵒ grid.
+"""
+degree_regridder(grid) = ConservativeRegridding.Regridder(Field{Center, Center, Nothing}(degree_grid),
+                                                          Field{Center, Center, Nothing}(grid))
+
+"""
+    regrid_to_degrees(values, wet, regridder)
+
+`values[i, j, k]` on the model grid regridded level by level to the 1ᵒ grid over the `wet` cells, NaN where less than
+half of a 1ᵒ cell is wet.
+"""
+function regrid_to_degrees(values, wet, regridder)
+    regridded = zeros(360, 180, size(values, 3))
+    sums = zeros(360 * 180)
+    wet_fraction = zeros(360 * 180)
+
+    for k in axes(values, 3)
+        ConservativeRegridding.regrid!(sums, regridder, vec(values[:, :, k] .* wet[:, :, k]))
+        ConservativeRegridding.regrid!(wet_fraction, regridder, vec(Float64.(wet[:, :, k])))
+        regridded[:, :, k] .= reshape(@.(ifelse(wet_fraction ≥ 0.5, sums / wet_fraction, NaN)), 360, 180)
+    end
+
+    return regridded
+end
+
+"""
+    wet_cells(grid, levels)
+
+Whether each cell center of the `levels` of `grid` is in the ocean.
+"""
+wet_cells(grid, levels) = [!inactive_node(i, j, k, grid, Center(), Center(), Center())
+                           for i in 1:size(grid, 1), j in 1:size(grid, 2), k in levels]
+
+"""
+    monthly_climatology(path, name, years)
+
+The mean of each of the 12 months of the year over the last `years` of monthly records of `name` in the output file
+at `path`.
+"""
+function monthly_climatology(path, name, years)
+    return jldopen(path) do file
+        iterations = sort(parse.(Int, keys(file["timeseries/t"])))
+        records = reshape(iterations[end - 12years + 1:end], 12, years)
+        [mean(Float64.(file["timeseries/$name/$iteration"]) for iteration in records[month, :]) for month in 1:12]
     end
 end
 
 """
-    load_orca_averaged(member_dir, filename_prefix) -> (T, S, u)
+    member_observations(directory, targets; years = 10)
 
-Load the per-member final time-mean T, S, u as Oceananigans `Field`s.
-
-The forward model encodes the averaging window in the filename
-(`<prefix>_<N>year_average.jld2`, e.g. `_3year_average.jld2`), so this
-globs for that pattern rather than assuming a fixed "5".
+The vector that the last `years` of monthly output of the member in `directory` give for `targets`, in the order of
+its fields.
 """
-function load_orca_averaged(member_dir::AbstractString, filename_prefix::AbstractString = "orca_calib")
-    matches = filter(readdir(member_dir)) do f
-        startswith(f, filename_prefix) && occursin(r"_\d+(\.\d+)?year_average\.jld2$", f)
-    end
-    isempty(matches) &&
-        error("load_orca_averaged: no file matching '$(filename_prefix)_<years>year_average.jld2' " *
-              "(where <years> is the sampling window, e.g. 3) in $member_dir — " *
-              "the member produced no averaged output, usually because its run failed")
-    length(matches) > 1 &&
-        @warn "load_orca_averaged: multiple averaging windows in $member_dir, using $(first(sort(matches)))" matches
-    path = joinpath(member_dir, first(sort(matches)))
-    T = FieldTimeSeries(path, "T")[end]
-    S = FieldTimeSeries(path, "S")[end]
-    u = FieldTimeSeries(path, "u")[end]
-    return T, S, u
-end
-
-"""
-    extract_tropics_top(field; lat_range, z_min) -> Vector{Float64}
-
-Extract the tropical, upper-`|z_min|` m section of an Oceananigans `Field`,
-drop NaNs (immersed cells / land), and return a flat vector.
-"""
-function extract_tropics_top(field::Field; lat_range = DEFAULT_LAT_RANGE, z_min = DEFAULT_Z_MIN)
-    f   = on_architecture(CPU(), field)
-    LX, LY, LZ = location(f)
-    grid = f.grid
-
-    # φnodes is 1D on LatitudeLongitudeGrid but 2D (Nx, Ny) on the ORCA
-    # OrthogonalSphericalShellGrid (Tripolar). znodes is 1D either way.
-    φ = φnodes(grid, LX(), LY(), LZ())
-    z = znodes(grid, LX(), LY(), LZ())
-
-    Nx, Ny, _ = size(interior(f))
-    if ndims(φ) == 1
-        @assert length(φ) == Ny
-        horiz_mask = reshape([lat_range[1] <= φ[j] <= lat_range[2] for j in 1:Ny], 1, Ny) .& trues(Nx, 1)
-    else
-        @assert size(φ) == (Nx, Ny)
-        horiz_mask = lat_range[1] .<= φ .<= lat_range[2]
-    end
-
-    z_indices = findall(zᵢ -> zᵢ >= z_min, z)
-
-    mask_immersed_field!(f, NaN)
-    data  = interior(f)[:, :, z_indices]
-    mask3 = repeat(horiz_mask, 1, 1, length(z_indices))
-    selected = data[mask3]
-    return Vector{Float64}(selected[.!isnan.(selected)])
-end
-
-"""
-    process_member_data(member_dir, filename_prefix; lat_range, z_min) -> Vector{Float64}
-
-Read a member's 5-year mean and return the flat `[T..., S...]` observation
-vector restricted to the tropics in the top |z_min| m.
-"""
-function process_member_data(member_dir::AbstractString,
-                             filename_prefix::AbstractString = "orca_calib";
-                             lat_range = DEFAULT_LAT_RANGE,
-                             z_min     = DEFAULT_Z_MIN)
-    T, S, _ = load_orca_averaged(member_dir, filename_prefix)
-    T_vec = extract_tropics_top(T; lat_range, z_min)
-    S_vec = extract_tropics_top(S; lat_range, z_min)
-    return vcat(T_vec, S_vec)
-end
-
-"""
-    load_woa_on_orca(woa_file) -> (T_field, S_field)
-
-Load the precomputed WOA-on-ORCA-grid file produced by
-`precompute_woa_orca.jl` and wrap the arrays in `CenterField`s on the
-`OneDegree()` grid (CPU) of the forward model.
-"""
-function load_woa_on_orca(woa_file::AbstractString)
-    data = jldopen(woa_file, "r") do file
-        return (T = file["T"], S = file["S"])
-    end
-
+function member_observations(directory, targets; years = 10)
     grid = omip_grid(OneDegree(), CPU())
-    T = CenterField(grid)
-    S = CenterField(grid)
-    interior(T) .= data.T
-    interior(S) .= data.S
-    return T, S
+    regridder = degree_regridder(grid)
+    Nz = size(grid, 3)
+
+    T = monthly_climatology(joinpath(directory, "monthly_tracers.jld2"), "T", years)
+    S = monthly_climatology(joinpath(directory, "monthly_tracers.jld2"), "S", years)
+    h = monthly_climatology(joinpath(directory, "monthly_mixed_layer_depth.jld2"), "h", years)
+
+    levels = Nz - size(first(T), 3) + 1:Nz
+    wet = wet_cells(grid, levels)
+    depth_faces = -reverse(znodes(grid, Face())[first(levels):Nz + 1])
+
+    T = [reverse(regrid_to_degrees(c, wet, regridder); dims = 3) for c in T]
+    S = [reverse(regrid_to_degrees(c, wet, regridder); dims = 3) for c in S]
+    h = [dropdims(regrid_to_degrees(c, wet[:, :, end:end], regridder); dims = 3) for c in h]
+
+    deepest, shallowest = mixed_layer_extremes(h, targets.mixed_layer_maximum.valid)
+
+    return vcat(block_values(T, depth_faces, tropical, targets.tropical_T.valid)[targets.tropical_T.mask],
+                block_values(S, depth_faces, tropical, targets.tropical_S.valid)[targets.tropical_S.mask],
+                deepest[targets.mixed_layer_maximum.mask],
+                shallowest[targets.mixed_layer_minimum.mask],
+                block_values([mean(T)], depth_faces, southern, targets.southern_T.valid)[targets.southern_T.mask],
+                block_values([mean(S)], depth_faces, southern, targets.southern_S.valid)[targets.southern_S.mask])
 end
 
 """
-    process_woa_target(woa_file; lat_range, z_min) -> Vector{Float64}
+    field_ranges(targets)
 
-Build the observation target vector from cached WOA-on-ORCA fields, sliced
-to the same tropical / upper-ocean region as the model output.
+The range of each field of `targets` in the observation vector.
 """
-function process_woa_target(woa_file::AbstractString;
-                            lat_range = DEFAULT_LAT_RANGE,
-                            z_min     = DEFAULT_Z_MIN)
-    T, S = load_woa_on_orca(woa_file)
-    T_vec = extract_tropics_top(T; lat_range, z_min)
-    S_vec = extract_tropics_top(S; lat_range, z_min)
-    return vcat(T_vec, S_vec)
-end
-
-"""
-    build_diagonal_covariance(Y_target; T_variance, S_variance) -> Diagonal
-
-Diagonal observation covariance for a flat `[T..., S...]` vector with equal
-T and S sections.
-"""
-function build_diagonal_covariance(Y_target::AbstractVector;
-                                   T_variance::Real = 0.5^2,
-                                   S_variance::Real = (0.5/4)^2)
-    n_total = length(Y_target)
-    iseven(n_total) || error("Y_target must have even length (T and S concatenated); got $n_total")
-    n_field = n_total ÷ 2
-    diag_values = vcat(fill(T_variance, n_field), fill(S_variance, n_field))
-    return Diagonal(diag_values)
+function field_ranges(targets)
+    stops = cumsum([length(field.y) for field in targets])
+    return NamedTuple{keys(targets)}(Tuple(stop - length(field.y) + 1:stop for (stop, field) in zip(stops, targets)))
 end

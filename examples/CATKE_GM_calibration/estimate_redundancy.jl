@@ -4,9 +4,9 @@
 # independent values of all fields are shared equally among them, so that every field weighs the same in the misfit.
 # Saved to `calibration_data/redundancy.jld2`.
 #
-#   julia --project examples/CATKE_GM_decadal_calibration/estimate_redundancy.jl <member directory>
+#   julia --project examples/CATKE_GM_calibration/estimate_redundancy.jl <member directory>
 
-include("data_processing_decadal.jl")
+include("data_processing.jl")
 
 """
     neighbor_correlation(z, dimension)
@@ -22,7 +22,7 @@ end
 
 independent_fraction(ρ) = ρ > 0 ? min(1, -log(ρ)) : 1
 
-targets = load(joinpath(@__DIR__, "calibration_data", "decadal_targets.jld2"), "targets")
+targets = load(joinpath(@__DIR__, "calibration_data", "targets.jld2"), "targets")
 G = member_observations(ARGS[1], targets)
 
 estimates = map(targets, field_ranges(targets)) do field, range

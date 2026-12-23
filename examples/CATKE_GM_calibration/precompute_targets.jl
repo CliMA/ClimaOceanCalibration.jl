@@ -1,14 +1,14 @@
-# Targets of the decadal calibration, saved to `calibration_data/decadal_targets.jld2`: temperature and salinity of
+# Targets of the calibration, saved to `calibration_data/targets.jld2`: temperature and salinity of
 # the World Ocean Atlas 2023 climatology of 2005–2014, and the mixed-layer depth climatology of de Boyer Montégut
 # (2023) with the spread of its 2008 version.
 #
-#   julia --project examples/CATKE_GM_decadal_calibration/precompute_targets_decadal.jl
+#   julia --project examples/CATKE_GM_calibration/precompute_targets.jl
 
 using Downloads
 using GibbsSeaWater: gsw_ct_from_t, gsw_sa_from_sp
 using NCDatasets
 
-include("data_processing_decadal.jl")
+include("data_processing.jl")
 
 const data_directory = mkpath(joinpath(@__DIR__, "calibration_data"))
 const longitudes = -179.5:179.5
@@ -142,4 +142,4 @@ for (name, field) in pairs(targets)
     @info "$name: $(length(field.y)) values" extrema(field.y) extrema(field.observation_error)
 end
 
-jldsave(joinpath(data_directory, "decadal_targets.jld2"); targets)
+jldsave(joinpath(data_directory, "targets.jld2"); targets)

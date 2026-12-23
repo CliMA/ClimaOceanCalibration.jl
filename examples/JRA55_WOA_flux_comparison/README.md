@@ -23,9 +23,7 @@ compares them with the flux products published by the CMIP6 **omip2** models
    FLUX_CONFIG=ncar ./launch_fluxes.sh    # Large & Yeager (OMIP-2 protocol)
    → <run>_run/<run>_monthly_fluxes.jld2  (raw monthly means, all conventions raw)
 
-   Defaults: START_YEAR=1958, STOP_YEARS=5 — the same MultiYearJRA55 start and
-   length as the calibrate_catke_gm_seasonal.jl forward runs, so fluxes are
-   directly relatable to the calibration simulations. REPEAT_YEAR=true switches
+   Defaults: START_YEAR=1958, STOP_YEARS=5. REPEAT_YEAR=true switches
    to RepeatYearJRA55 (small-download demo mode). The run script loads the
    in-repo OMIPSimulations module standalone, without the calibration and
    plotting dependencies.

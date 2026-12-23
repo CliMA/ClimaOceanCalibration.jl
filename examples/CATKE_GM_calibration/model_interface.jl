@@ -1,204 +1,148 @@
-# model_interface.jl
-# ClimaCalibrate hook-up for the ORCA CATKE+GM calibration, implementing the
-# v0.3.0 AbstractModelInterface (3-arg) API directly.
-#
-# Variables expected to be defined before this file is included:
-#   - output_dir           (calibration top-level dir)
-# The remaining metadata (output_dim, ensemble_size, latitude_range, z_min,
-# sampling_length, simulation_length, calibrated parameter names, woa_file,
-# filename_prefix, use_gm) are loaded from
-# calibration_metadata.jld2 when not already defined by the controller.
-#
-# Both the parent driver (calibrate_catke_gm.jl) and the child forward-model
-# script (see batched_job_body in batched_slurm_backend.jl) set `output_dir`
-# before including this file, so the @isdefined check below passes in both
-# contexts.
+# ClimaCalibrate interface of the CATKE and Gent-McWilliams calibration.
 
 using ClimaCalibrate
 using EnsembleKalmanProcesses
-using EnsembleKalmanProcesses: get_ϕ, get_ϕ_mean_final, get_error
-using TOML
+using EnsembleKalmanProcesses.ParameterDistributions
 using JLD2
-using Dates
+using LinearAlgebra
+using Statistics
+using TOML
 
-include(joinpath(@__DIR__, "forward_model_orca.jl"))
-include(joinpath(@__DIR__, "data_processing.jl"))
-include(joinpath(@__DIR__, "calibration_plots.jl"))
+include("forward_model_orca.jl")
+include("data_processing.jl")
 
-if !@isdefined(output_dir)
-    error("output_dir must be defined before including model_interface.jl")
-end
+"""
+    CATKEGMInterface(output_directory, targets_file, ensemble_size, spinup_years, calibration_years)
 
-metadata_file = joinpath(output_dir, "calibration_metadata.jld2")
-
-macro _load_or_default(name)
-    quote
-        if !isdefined(@__MODULE__, $(QuoteNode(name)))
-            $(esc(name)) = jldopen(metadata_file, "r") do file
-                file[$(string(name))]
-            end
-            @info "Loaded $($(string(name)))=$($(esc(name))) from metadata"
-        end
-    end
-end
-
-@_load_or_default ensemble_size
-@_load_or_default output_dim
-@_load_or_default latitude_range
-@_load_or_default z_min
-@_load_or_default sampling_length
-@_load_or_default simulation_length
-@_load_or_default filename_prefix
-@_load_or_default woa_file
-@_load_or_default catke_param_names
-@_load_or_default gm_param_names
-@_load_or_default use_gm
-
+The calibration in `output_directory` against the targets of `targets_file`, whose members run `spinup_years` and
+then `calibration_years`.
+"""
 struct CATKEGMInterface <: ClimaCalibrate.AbstractModelInterface
-    model_interface_path::String
-    project_path::String
+    output_directory :: String
+    targets_file :: String
+    ensemble_size :: Int
+    spinup_years :: Int
+    calibration_years :: Int
 end
 
-function CATKEGMInterface(;
-    model_interface_path = abspath(@__FILE__),
-    project_path         = abspath(joinpath(@__DIR__, "..", "..")),
-)
-    return CATKEGMInterface(model_interface_path, project_path)
-end
+ClimaCalibrate.model_interface_filepath(::CATKEGMInterface) = abspath(@__FILE__)
+ClimaCalibrate.experiment_dir(::CATKEGMInterface) = abspath(joinpath(@__DIR__, "..", ".."))
 
-ClimaCalibrate.model_interface_filepath(i::CATKEGMInterface) = i.model_interface_path
-ClimaCalibrate.experiment_dir(i::CATKEGMInterface)            = i.project_path
+member_checkpoints(directory) = filter(contains("checkpoint_iteration"), readdir(directory; join = true))
 
 """
-    forward_model(::CATKEGMInterface, iteration, member)
+    forward_model(interface::CATKEGMInterface, iteration, member)
 
-Read the per-member TOML parameter file, split keys into CATKE / GM
-scalings, and dispatch to `run_CATKE_GM_calibration_orca`.
+Run the member with the scalings of its parameter file and save the vector it gives for the targets to
+`observations.jld2`. Does nothing for a member that has that file.
 """
-function ClimaCalibrate.forward_model(::CATKEGMInterface, iteration, member)
-    member_path    = ClimaCalibrate.path_to_ensemble_member(output_dir, iteration, member)
-    mkpath(member_path)
+function ClimaCalibrate.forward_model(interface::CATKEGMInterface, iteration, member)
+    directory = ClimaCalibrate.path_to_ensemble_member(interface.output_directory, iteration, member)
+    observations = joinpath(directory, "observations.jld2")
+    isfile(observations) && return nothing
 
-    parameter_path = ClimaCalibrate.parameter_path(output_dir, iteration, member)
-    params = TOML.parsefile(parameter_path)
+    parameters = TOML.parsefile(ClimaCalibrate.parameter_path(interface.output_directory, iteration, member))
+    scalings = Dict(name => parameter["value"] for (name, parameter) in parameters)
+    run_member(scalings; directory, interface.spinup_years, interface.calibration_years)
 
-    catke_scalings = Dict{String,Float64}()
-    gm_scalings    = Dict{String,Float64}()
-    for name in catke_param_names
-        catke_scalings[name] = params[name]["value"]
-    end
-    for name in gm_param_names
-        gm_scalings[name] = params[name]["value"]
-    end
+    partial = joinpath(directory, "observations_partial.jld2")
+    targets = load(interface.targets_file, "targets")
+    jldsave(partial; G = member_observations(directory, targets; years = interface.calibration_years))
+    mv(partial, observations)
+    foreach(rm, member_checkpoints(directory))
 
-    config_dict = Dict{String,Any}(
-        "output_dir"        => member_path,
-        "filename_prefix"   => filename_prefix,
-        "iteration"         => iteration,
-        "member"            => member,
-        "simulation_length" => simulation_length,
-        "sampling_length"   => sampling_length,
-        "use_gm"            => use_gm,
-    )
-
-    @info "iter=$iteration member=$member CATKE scalings=$catke_scalings GM scalings=$gm_scalings"
-
-    try
-        run_CATKE_GM_calibration_orca(catke_scalings, gm_scalings, config_dict)
-    catch e
-        error_file = joinpath(member_path, "RUN_FAILED.err")
-        open(error_file, "w") do io
-            println(io, "Run failed at $(now())")
-            println(io, "CATKE scalings: $catke_scalings")
-            println(io, "GM scalings:    $gm_scalings")
-            println(io, "Error: $e")
-            for (exc, bt) in Base.catch_stack()
-                showerror(io, exc, bt); println(io)
-            end
-        end
-        @error "Forward model failed" exception=(e, catch_backtrace())
-        rethrow(e)
-    end
     return nothing
 end
 
 """
-    observation_map(::CATKEGMInterface, iteration)
+    observation_map(interface::CATKEGMInterface, iteration)
 
-Build the G ensemble matrix (output_dim × ensemble_size). Failed runs
-become NaN columns; ClimaCalibrate handles those downstream.
+The vectors of the members of `iteration` as columns, NaN for a member without `observations.jld2`.
 """
-function ClimaCalibrate.observation_map(::CATKEGMInterface, iteration)
-    G = zeros(output_dim, ensemble_size)
-    for m in 1:ensemble_size
-        member_path = ClimaCalibrate.path_to_ensemble_member(output_dir, iteration, m)
-        if isfile(joinpath(member_path, "RUN_FAILED.err"))
-            @warn "Skipping failed member $m (iter $iteration)"
-            G[:, m] .= NaN
-        else
-            try
-                G[:, m] .= process_member_data(member_path, filename_prefix;
-                                               lat_range = latitude_range, z_min)
-            catch e
-                @warn "process_member_data failed for member $m" exception=e
-                G[:, m] .= NaN
-            end
-        end
+function ClimaCalibrate.observation_map(interface::CATKEGMInterface, iteration)
+    targets = load(interface.targets_file, "targets")
+    G = fill(NaN, sum(length(field.y) for field in targets), interface.ensemble_size)
+
+    for member in 1:interface.ensemble_size
+        observations = joinpath(ClimaCalibrate.path_to_ensemble_member(interface.output_directory, iteration, member), "observations.jld2")
+        isfile(observations) && (G[:, member] .= load(observations, "G"))
     end
+
     return G
 end
 
 """
-    analyze_iteration(::CATKEGMInterface, ekp, g_ensemble, prior, output_dir, iteration)
+    derived_quantities(catke)
 
-Save EKP diagnostics and render per-member figures vs WOA.
+The turbulent Prandtl number `Pr`, the Schmidt number `Sc` of the turbulent kinetic energy and the mixing
+coefficient `Γ` of `catke` on each plateau of its stability functions (negative, near-neutral and high Richardson
+number, and convection), with the `steady_richardson_number` of sheared turbulence and the near-surface similarity
+constant `κ` (Wagner et al., 2025).
 """
-function ClimaCalibrate.analyze_iteration(::CATKEGMInterface, ekp, g_ensemble, prior, calib_output_dir, iteration)
-    @info "Iteration $iteration completed"
-    @info "Mean constrained parameters: $(get_ϕ_mean_final(prior, ekp))"
-    @info "Covariance-weighted error:    $(last(get_error(ekp)))"
+function derived_quantities(catke)
+    ℓ = catke.mixing_length
+    D = catke.turbulent_kinetic_energy_equation
 
-    ϕs           = get_ϕ(prior, ekp)
-    model_error  = get_error(ekp)
-    param_names  = vcat(collect(catke_param_names), collect(gm_param_names))
+    return (; Pr = (negative = ℓ.Cᵘⁿu / ℓ.Cᵘⁿc, neutral = ℓ.Cˡᵒu / ℓ.Cˡᵒc, high = ℓ.Cʰⁱu / ℓ.Cʰⁱc, convection = ℓ.Cᶜu / ℓ.Cᶜc),
+              Sc = (negative = ℓ.Cᵘⁿu / ℓ.Cᵘⁿe, neutral = ℓ.Cˡᵒu / ℓ.Cˡᵒe, high = ℓ.Cʰⁱu / ℓ.Cʰⁱe, convection = ℓ.Cᶜu / ℓ.Cᶜe),
+              Γ = (neutral = ℓ.Cˡᵒc / D.CˡᵒD, high = ℓ.Cʰⁱc / D.CʰⁱD),
+              steady_richardson_number = ℓ.Cˡᵒu / (ℓ.Cˡᵒc + D.CˡᵒD),
+              κ = ℓ.Cˢ * (ℓ.Cˡᵒu^3 / D.CˡᵒD)^(1 / 4))
+end
 
-    jldopen(joinpath(calib_output_dir, "ekp_diagnostics_iteration$(iteration).jld2"), "w") do file
-        file["ϕs"]          = ϕs
-        file["g_ensemble"]  = g_ensemble
-        file["prior"]       = prior
-        file["ekp"]         = ekp
-        file["model_error"] = model_error
-        file["param_names"] = param_names
+"""
+    analyze_iteration(interface::CATKEGMInterface, ekp, G, prior, output_directory, iteration)
+
+Delete the checkpoints of the members of `iteration` and save its diagnostics to `diagnostics.jld2` in its directory:
+
+- `misfit`: mean squared residual of each field and member, in units of its observational and structural variance;
+- `mean`, `lower`, `upper`: the scalings at the updated mean and one standard deviation either side of it;
+- `near_bound`: the scalings whose mean is above 95% of the upper bound of the prior, or less than 5% of the way from
+  its lower bound to 1;
+- `correlation`: correlation of the updated covariance of the unconstrained parameters;
+- `sensitivity`: change of the misfit of each field per standard deviation of the prior of each parameter, from the
+  pairs of members that both have a vector;
+- `derived`: the `derived_quantities` at the updated mean;
+- `failed`: the members without a vector, and `failed_scalings`, their scalings.
+"""
+function ClimaCalibrate.analyze_iteration(interface::CATKEGMInterface, ekp, G, prior, output_directory, iteration)
+    iteration_directory = ClimaCalibrate.path_to_iteration(output_directory, iteration)
+    for member in 1:interface.ensemble_size
+        foreach(rm, member_checkpoints(ClimaCalibrate.path_to_ensemble_member(output_directory, iteration, member)))
     end
 
-    ϕ = ϕs[iteration + 1]
-    for m in 1:size(ϕ, 2)
-        parts = ["$(name)=$(round(ϕ[i, m], digits=4))" for (i, name) in enumerate(param_names)]
-        @info "iter=$iteration member $m: " * join(parts, ", ")
+    targets = load(interface.targets_file, "targets")
+    names = get_name(prior)
+    U = get_u(ekp, iteration)
+    scalings = transform_unconstrained_to_constrained(prior, U)
+    constrained(u) = transform_unconstrained_to_constrained(prior, u)
+
+    misfit = map(targets, field_ranges(targets)) do field, range
+        vec(mean(abs2.(field.y .- G[range, :]) ./ (field.observation_error .^ 2 .+ field.structural_error^2); dims = 1))
     end
 
-    iter_fig_root = joinpath(ClimaCalibrate.path_to_iteration(calib_output_dir, iteration),
-                             "figures")
-    mkpath(iter_fig_root)
-    for m in 1:ensemble_size
-        member_path = ClimaCalibrate.path_to_ensemble_member(calib_output_dir, iteration, m)
-        # Skip members that produced no output to plot. Two cases:
-        #  - the forward model caught an error and wrote RUN_FAILED.err, or
-        #  - the whole batch job died outside Julia (node/GPU/sbatch failure),
-        #    leaving the member dir empty with no marker at all.
-        # Either way there are no *_means.jld2 / *_average.jld2 files, so every
-        # sub-plot would warn; skip with one line instead.
-        if isfile(joinpath(member_path, "RUN_FAILED.err")) || !member_has_output(member_path, filename_prefix)
-            @info "Skipping figures for member $m (iter $iteration): no output (failed or never ran)"
-            continue
-        end
-        fig_dir = joinpath(iter_fig_root, "member_$(m)")
-        try
-            plot_member_vs_woa(member_path, filename_prefix, woa_file,
-                               latitude_range, z_min, sampling_length, fig_dir)
-        catch e
-            @warn "plot_member_vs_woa failed for member $m" exception=e
-        end
-    end
+    u = get_u_mean_final(ekp)
+    covariance = get_u_cov_final(ekp)
+    σ = sqrt.(diag(covariance))
+    scaling_mean = constrained(u)
+    lower, upper = constrained(fill(-50.0, length(u))), constrained(fill(50.0, length(u)))
+    near_bound = names[@. (scaling_mean > 0.95 * upper) | (scaling_mean - lower < 0.05 * (1 - lower))]
+
+    failed = findall(member -> any(isnan, view(G, :, member)), 1:interface.ensemble_size)
+
+    p = length(u)
+    pairs = filter(i -> isdisjoint((1 + i, 1 + p + i), failed), 1:p)
+    plus, minus = 1 .+ pairs, 1 + p .+ pairs
+    misfit_difference = stack(collect(field[plus] .- field[minus]) for field in misfit; dims = 1)
+    sensitivity = misfit_difference / (U[:, plus] .- U[:, minus]) .* sqrt.(diag(cov(prior)))'
+
+    jldsave(joinpath(iteration_directory, "diagnostics.jld2"); names, misfit, sensitivity, near_bound,
+            mean = scaling_mean, lower = constrained(u .- σ), upper = constrained(u .+ σ),
+            correlation = covariance ./ (σ .* σ'),
+            derived = derived_quantities(calibrated_catke(Dict(names .=> scaling_mean))),
+            failed, failed_scalings = scalings[:, failed])
+
+    @info "Iteration $iteration" misfit_of_mean = map(first, misfit) scalings = Dict(names .=> scaling_mean) near_bound failed
+
     return nothing
 end
