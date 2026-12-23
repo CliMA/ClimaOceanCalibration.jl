@@ -1,0 +1,59 @@
+# One-degree OMIP simulation of ClimaOcean's `OneDegree()` configuration with the CATKE viscosity and the tracer
+# and turbulent kinetic energy diffusivities multiplied by `diffusivity_scale`.
+
+using ArgParse
+using ClimaOcean
+using Oceananigans
+using Oceananigans.Units
+using JLD2: jldopen, ZstdFilter
+using CUDA
+
+settings = ArgParseSettings()
+@add_arg_table! settings begin
+    "--diffusivity-scale"
+        arg_type = Float64
+        default = 1.0
+    "--years"
+        arg_type = Float64
+        default = 20.0
+    "--output-directory"
+        arg_type = String
+        default = "catke_diffusivity"
+    "--forcing-directory"
+        arg_type = String
+        default = expanduser("~/JRA55_data")
+end
+arguments = parse_args(settings)
+
+diffusivity_scale = arguments["diffusivity-scale"]
+name = "catke_" * string(diffusivity_scale)
+output_directory = joinpath(arguments["output-directory"], name)
+
+include("scaled_catke.jl")
+
+configuration = OneDegree(; name, vertical_mixing = scale_diffusivities(OneDegree().ocean.vertical_mixing, diffusivity_scale))
+@info configuration
+@info configuration.ocean.vertical_mixing
+
+simulation = omip_simulation(configuration; arch = GPU(), forcing_directory = arguments["forcing-directory"],
+                             stop_time = arguments["years"] * 365days, diagnostics = false)
+
+ocean = simulation.model.ocean.model
+catke_fields = ocean.closure_fields[findfirst(closure -> closure isa CATKEVerticalDiffusivity, ocean.closure)]
+
+checkpoint_iteration(path) = parse(Int, match(r"iteration(\d+)\.jld2$", path)[1])
+is_readable(path) = try jldopen(file -> haskey(file, "simulation"), path) catch; false end
+checkpoints = filter(is_readable, filter(contains("_checkpoint_iteration"), readdir(mkpath(output_directory); join = true)))
+pickup = isempty(checkpoints) ? false : argmax(checkpoint_iteration, checkpoints)
+
+writer_kw = (; including = Symbol[], dir = output_directory, overwrite_files = pickup == false,
+               jld2_kw = Dict(:compress => ZstdFilter()))
+
+simulation.output_writers[:diffusivities] = JLD2Writer(ocean, (; difvmo = catke_fields.κu, difvho = catke_fields.κc);
+                                                       writer_kw..., schedule = AveragedTimeInterval(15days),
+                                                       file_splitting = TimeInterval(360days),
+                                                       filename = name * "_diffusivities")
+
+add_omip_diagnostics!(simulation; output_directory, prefix = name)
+
+run!(simulation; pickup)
